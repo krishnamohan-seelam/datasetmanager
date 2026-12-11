@@ -10,6 +10,7 @@ from cassandra.policies import RoundRobinPolicy
 
 from .core.config import settings
 from .core.exceptions import CassandraUnavailableError
+from .monitoring.metrics import DatasetManagerMetrics
 from .utils.retry import with_retry
 
 logger = logging.getLogger(__name__)
@@ -75,7 +76,10 @@ class CassandraClient:
         logger.info(f"Connected to Cassandra at {address}")
 
     def execute(self, query, parameters=None):
-        return self.session.execute(query, parameters)
+        with DatasetManagerMetrics.db_query_duration_seconds.labels(
+            query_type=_query_type(query)
+        ).time():
+            return self.session.execute(query, parameters)
 
     def prepare(self, query):
         return self.session.prepare(query)
@@ -94,6 +98,17 @@ class CassandraClient:
         instance = cls._instance
         if instance is not None:
             instance.shutdown()
+
+
+_QUERY_TYPES = {"select", "insert", "update", "delete", "create", "alter", "drop"}
+
+
+def _query_type(query) -> str:
+    """The CQL verb of a query string or prepared statement, for metric labels"""
+    text = query if isinstance(query, str) else getattr(query, "query_string", None)
+    words = text.split(None, 1) if isinstance(text, str) else []
+    verb = words[0].lower() if words else ""
+    return verb if verb in _QUERY_TYPES else "other"
 
 
 def get_cassandra_client() -> CassandraClient:

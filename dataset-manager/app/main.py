@@ -14,6 +14,7 @@ from app.utils.log_formatter import app_logger, configure_logging
 configure_logging()
 
 from app.api import all_routers
+from app.monitoring.metrics import metrics_middleware, registry
 from app.core.config import settings
 from app.cassandra_client import CassandraClient
 from app.integrations.storage_factory import get_storage_service
@@ -82,8 +83,8 @@ async def general_exception_handler(request: Request, exc: Exception):
 # Middleware
 # ---------------------------------------------------------------------------
 # Each add_middleware call wraps the ones before it, so a request passes
-# through CORS, then audit logging, then rate limiting. That way rejected (429)
-# requests are audited and still carry CORS headers.
+# through CORS, then metrics, then audit logging, then rate limiting. That way
+# rejected (429) requests are counted, audited and still carry CORS headers.
 rate_limiter = RateLimiter(
     requests_per_minute=settings.RATE_LIMIT_PER_MINUTE,
     redis_client=create_rate_limit_redis(),
@@ -99,6 +100,8 @@ app.add_middleware(BaseHTTPMiddleware, dispatch=_rate_limit_dispatch)
 # Audit logging middleware — records all API requests in Cassandra
 app.add_middleware(BaseHTTPMiddleware, dispatch=audit_logging_middleware)
 
+app.add_middleware(BaseHTTPMiddleware, dispatch=metrics_middleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_allowed_origins,
@@ -109,7 +112,6 @@ app.add_middleware(
 
 
 from prometheus_client import make_asgi_app
-from app.monitoring.metrics import registry
 
 # Register routers
 for router in all_routers:

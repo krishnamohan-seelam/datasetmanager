@@ -12,6 +12,7 @@ from kafka.structs import OffsetAndMetadata
 import os
 import threading
 
+from app.monitoring.metrics import DatasetManagerMetrics
 from app.utils.retry import with_retry
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,11 @@ class KafkaEventConsumer:
                 self._stop_requested.wait(self._FAILURE_DELAY_SECONDS)
                 return
 
+            DatasetManagerMetrics.kafka_messages_consumed_total.labels(
+                topic=message.topic
+            ).inc()
             self._commit(partition, message.offset)
+            self._record_lag(partition, message.offset)
 
     def _commit(self, partition, offset: int):
         try:
@@ -144,6 +149,16 @@ class KafkaEventConsumer:
         except KafkaError as e:
             # e.g. the group rebalanced; the message will be delivered again
             logger.warning(f"Could not commit offset {offset} for {partition}: {e}")
+
+    def _record_lag(self, partition, offset: int):
+        # The end of the partition as of the last fetch; None before the first
+        end = self.consumer.highwater(partition)
+        if isinstance(end, int):
+            DatasetManagerMetrics.kafka_consumer_lag.labels(
+                consumer_group=self.group_id,
+                topic=partition.topic,
+                partition=str(partition.partition),
+            ).set(max(0, end - offset - 1))
 
     def stop(self):
         """Ask run() to return. Safe to call from another thread."""

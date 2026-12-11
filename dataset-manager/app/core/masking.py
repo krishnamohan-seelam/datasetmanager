@@ -3,8 +3,11 @@ Data masking engine for Dataset Manager
 """
 
 import re
+import time
 from typing import Any, Callable, Dict, Optional
 from enum import Enum
+
+from app.monitoring.metrics import DatasetManagerMetrics
 
 
 class MaskingRule(str, Enum):
@@ -199,13 +202,20 @@ class DataMasker:
         # is the rule name; the pattern is its argument).
         rule_name, _, rule_arg = str(getattr(mask_rule, "value", mask_rule)).partition(":")
         if rule_name == MaskingRule.CUSTOM.value:
-            return DataMasker.mask_custom(str_value, rule_arg)
-
-        handler = _MASK_DISPATCH.get(rule_name)
+            handler = lambda v: DataMasker.mask_custom(v, rule_arg)
+        else:
+            handler = _MASK_DISPATCH.get(rule_name)
         if handler is None:
             # Unknown rule, don't mask
             return value
-        return handler(str_value)
+
+        start = time.perf_counter()
+        masked = handler(str_value)
+        DatasetManagerMetrics.masking_duration_seconds.labels(
+            rule_type=rule_name
+        ).observe(time.perf_counter() - start)
+        DatasetManagerMetrics.masking_operations_total.labels(rule_type=rule_name).inc()
+        return masked
 
 
 # Rule name -> masking function. Add new single-argument rules here; no need to

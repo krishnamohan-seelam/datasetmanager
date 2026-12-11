@@ -12,6 +12,7 @@ from datetime import datetime
 import os
 import threading
 
+from app.monitoring.metrics import DatasetManagerMetrics
 from app.utils.retry import with_retry
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,7 @@ class _KafkaEventProducer:
         try:
             future = self.producer.send(topic, value=event)
             future.get(timeout=10)
+            DatasetManagerMetrics.kafka_messages_produced_total.labels(topic=topic).inc()
             logger.debug(
                 f"Published event to {topic}: {event.get('event_type', 'unknown')}"
             )

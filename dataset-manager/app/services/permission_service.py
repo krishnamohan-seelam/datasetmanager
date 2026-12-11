@@ -10,6 +10,7 @@ from datetime import datetime
 from ..cassandra_client import CassandraClient, get_cassandra_client
 from ..core.exceptions import DatabaseException
 from ..core.config import settings
+from ..monitoring.metrics import DatasetManagerMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,17 @@ class PermissionService:
         never from client-supplied input — this method trusts both at face
         value and does no verification of its own.
         """
+        level = self._resolve_permission(
+            dataset_id, user_email, dataset_owner, is_public, user_role
+        )
+        DatasetManagerMetrics.permission_checks_total.labels(
+            result="denied" if level is None else "allowed"
+        ).inc()
+        return level
+
+    def _resolve_permission(
+        self, dataset_id: UUID, user_email: str, dataset_owner: str, is_public: bool, user_role: str = None
+    ) -> str:
         # Global admin always has access
         if user_role == "admin":
             return "admin"

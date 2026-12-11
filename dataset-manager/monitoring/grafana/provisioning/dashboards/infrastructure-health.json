@@ -1,23 +1,19 @@
 {
   "title": "Dataset Manager - Infrastructure Health",
-  "description": "Database, Cache, Storage, and Message Queue health",
+  "description": "Database, cache, permissions, masking, storage and Kafka",
   "timezone": "UTC",
   "refresh": "30s",
   "panels": [
     {
       "id": 1,
-      "title": "Cassandra Connection Pool",
+      "title": "Cassandra Query Time (p95)",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "cassandra_connection_pool_size",
-          "legendFormat": "{{pool_name}}"
-        },
-        {
-          "expr": "cassandra_connection_active",
-          "legendFormat": "Active - {{pool_name}}"
+          "expr": "histogram_quantile(0.95, sum by (le, query_type) (rate(dataset_manager_db_query_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{query_type}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -27,18 +23,14 @@
     },
     {
       "id": 2,
-      "title": "Redis Connection Status",
+      "title": "Cache Hit Ratio",
+      "type": "stat",
       "targets": [
         {
-          "expr": "redis_connected_clients",
-          "legendFormat": "Connected Clients"
-        },
-        {
-          "expr": "redis_used_memory_bytes",
-          "legendFormat": "Memory Used"
+          "expr": "sum(rate(dataset_manager_cache_hits_total[5m])) / (sum(rate(dataset_manager_cache_hits_total[5m])) + sum(rate(dataset_manager_cache_misses_total[5m])))",
+          "legendFormat": "Hit ratio"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 12,
         "y": 0,
@@ -48,48 +40,48 @@
     },
     {
       "id": 3,
-      "title": "Cache Hit Ratio",
+      "title": "Permission Checks",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "cache_hits / (cache_hits + cache_misses)",
-          "legendFormat": "Hit Ratio"
+          "expr": "sum by (result) (rate(dataset_manager_permission_checks_total[5m]))",
+          "legendFormat": "{{result}}"
         }
       ],
-      "type": "stat",
       "gridPos": {
         "x": 0,
         "y": 8,
-        "w": 8,
-        "h": 6
+        "w": 12,
+        "h": 8
       }
     },
     {
       "id": 4,
-      "title": "S3/MinIO Operations",
+      "title": "Values Masked",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "rate(s3_operations_total[5m])",
-          "legendFormat": "{{operation}}"
+          "expr": "sum by (rule_type) (rate(dataset_manager_masking_operations_total[5m]))",
+          "legendFormat": "{{rule_type}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
-        "x": 8,
+        "x": 12,
         "y": 8,
-        "w": 16,
+        "w": 12,
         "h": 8
       }
     },
     {
       "id": 5,
-      "title": "Kafka Consumer Lag",
+      "title": "Masking Time per Value (p95)",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "kafka_consumer_lag",
-          "legendFormat": "{{topic}} - {{partition}}"
+          "expr": "histogram_quantile(0.95, sum by (le, rule_type) (rate(dataset_manager_masking_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{rule_type}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 0,
         "y": 16,
@@ -99,17 +91,76 @@
     },
     {
       "id": 6,
-      "title": "Kafka Message Throughput",
+      "title": "S3/MinIO Operation Time (p95)",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "rate(kafka_messages_total[5m])",
-          "legendFormat": "{{topic}}"
+          "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(dataset_manager_s3_operation_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{operation}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 12,
         "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 7,
+      "title": "S3/MinIO Bytes",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "rate(dataset_manager_s3_upload_bytes_total[5m])",
+          "legendFormat": "upload"
+        },
+        {
+          "expr": "rate(dataset_manager_s3_download_bytes_total[5m])",
+          "legendFormat": "download"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 8,
+      "title": "Kafka Messages",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (topic) (rate(dataset_manager_kafka_messages_produced_total[5m]))",
+          "legendFormat": "produced {{topic}}"
+        },
+        {
+          "expr": "sum by (topic) (rate(dataset_manager_kafka_messages_consumed_total[5m]))",
+          "legendFormat": "consumed {{topic}}"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 9,
+      "title": "Kafka Consumer Lag",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "dataset_manager_kafka_consumer_lag",
+          "legendFormat": "{{topic}} [{{partition}}]"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 32,
         "w": 12,
         "h": 8
       }

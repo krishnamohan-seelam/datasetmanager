@@ -257,7 +257,7 @@ class TestPrometheusMetrics:
 
         assert DatasetManagerMetrics.api_requests_total is not None
         assert DatasetManagerMetrics.dataset_upload_duration_seconds is not None
-        assert DatasetManagerMetrics.etl_jobs_total is not None
+        assert DatasetManagerMetrics.db_query_duration_seconds is not None
 
     def test_api_request_metric(self):
         """Test API request metric recording"""
@@ -269,14 +269,6 @@ class TestPrometheusMetrics:
 
         # Metric should be incremented
         assert DatasetManagerMetrics.api_requests_total is not None
-
-    def test_etl_job_metric(self):
-        """Test ETL job metric recording"""
-        from app.monitoring.metrics import DatasetManagerMetrics
-
-        DatasetManagerMetrics.etl_jobs_total.labels(status="success").inc()
-
-        assert DatasetManagerMetrics.etl_jobs_total is not None
 
 
 class TestETLPipelineIntegration:

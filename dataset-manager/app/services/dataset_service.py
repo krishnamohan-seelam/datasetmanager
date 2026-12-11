@@ -531,6 +531,53 @@ class DatasetService:
             f"{self._MAX_ROW_COUNT_CAS_ATTEMPTS} attempts — too many concurrent writers"
         )
 
+    def delete_batch(self, dataset_id: UUID, batch_id: UUID) -> bool:
+        """Delete one batch and take it out of the dataset's totals.
+
+        Returns False if the batch doesn't exist.
+        """
+        batch = self.batch_service.get_batch(dataset_id, batch_id)
+        if not batch or not self.batch_service.delete_batch(dataset_id, batch_id):
+            return False
+
+        self._subtract_batch(dataset_id, batch["row_count"] or 0)
+
+        # After the totals change: cached pages and listings carry them
+        self.cache.invalidate_dataset(dataset_id)
+        self.cache.invalidate_datasets_list()
+        return True
+
+    def _subtract_batch(self, dataset_id: UUID, rows_removed: int) -> None:
+        """The reverse of _accumulate_row_count, with the same CAS retry."""
+        for _attempt in range(self._MAX_ROW_COUNT_CAS_ATTEMPTS):
+            current_count = self.get_dataset(dataset_id)["row_count"]
+            latest = self.batch_service.get_latest_batch(dataset_id)
+
+            query = f"""
+                UPDATE {self.keyspace}.datasets
+                SET row_count = %s, updated_at = %s,
+                    latest_batch_id = %s, latest_batch_date = %s,
+                    total_batches = %s
+                WHERE dataset_id = %s
+                IF row_count = %s
+            """
+            result = self.db.execute(query, [
+                max(0, (current_count or 0) - rows_removed),
+                datetime.utcnow(),
+                latest["batch_id"] if latest else None,
+                latest["batch_date"] if latest else None,
+                self.batch_service.count_batches(dataset_id),
+                dataset_id,
+                current_count,
+            ])
+            if result.was_applied:
+                return
+
+        raise DatabaseException(
+            f"Could not update totals for dataset {dataset_id} after "
+            f"{self._MAX_ROW_COUNT_CAS_ATTEMPTS} attempts — too many concurrent writers"
+        )
+
     def delete_dataset(self, dataset_id: UUID) -> bool:
         """Delete dataset and all associated data (schema, batches, rows, permissions)"""
         try:

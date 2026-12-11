@@ -78,20 +78,28 @@ licence to log secrets: a secret logged without one of those names is not detect
 
 ## Monitoring
 
-`app/monitoring/metrics.py` (`DatasetManagerMetrics`) defines a wide set of `prometheus-client`
-Counters/Histograms/Gauges spanning every layer: API (`api_requests_total`,
-`api_request_duration_seconds`, `api_errors_total`), dataset volume (`datasets_total`,
-`dataset_rows_total`, `dataset_storage_bytes`), auth (`auth_login_total`, `active_sessions`),
-permissions (`permission_checks_total`), masking (`masking_operations_total`,
-`masking_duration_seconds`), cache (`cache_hits_total`/`cache_misses_total`/`cache_size_bytes`), DB
-(`db_query_duration_seconds`, `db_connection_pool_size`), ETL (`etl_jobs_total`,
-`etl_job_duration_seconds`, `etl_rows_processed_total`), Kafka (`kafka_messages_produced_total`,
-`kafka_messages_consumed_total`, `kafka_consumer_lag`), and S3 (`s3_upload_bytes_total`,
-`s3_download_bytes_total`, `s3_operation_duration_seconds`). A `track_api_call` decorator/helper wraps
-endpoints to populate the API-level metrics. The `/metrics` ASGI app is mounted in `app/main.py` via
-`prometheus_client.make_asgi_app` behind a bearer token (`METRICS_TOKEN`; the endpoint refuses everything
-if it is unset, and `monitoring/prometheus/prometheus.yml` carries the local-dev value), scraped by the `prometheus` docker-compose service, visualized by
-`grafana` (provisioning config under `dataset-manager/monitoring/`). Given that Kafka/ETL aren't wired
-into the default running stack (`05-integration-layer.md`, `07-etl-orchestration.md`), their metrics will
-likely sit at zero in a default `docker-compose up` — don't read a flat `etl_jobs_total`/
-`kafka_consumer_lag` panel as "broken," it may just mean those subsystems were never invoked.
+`app/monitoring/metrics.py` (`DatasetManagerMetrics`) defines the Prometheus metrics. Every one has a call
+site, and a unit test enforces that:
+
+| Metrics (prefix `dataset_manager_`) | Updated by |
+|---|---|
+| `api_requests_total`, `api_request_duration_seconds`, `api_errors_total` | `metrics_middleware`, labelled by route template |
+| `dataset_upload_duration_seconds` | upload route |
+| `auth_login_total` | login route |
+| `permission_checks_total` | `PermissionService.check_permission` |
+| `masking_operations_total`, `masking_duration_seconds` | `DataMasker.mask_value` |
+| `cache_hits_total`, `cache_misses_total` | `PaginationCacheService` |
+| `db_query_duration_seconds` | `CassandraClient.execute` |
+| `s3_upload_bytes_total`, `s3_download_bytes_total`, `s3_operation_duration_seconds` | `S3StorageService` |
+| `kafka_messages_produced_total`, `kafka_messages_consumed_total`, `kafka_consumer_lag` | Kafka producer / consumer |
+
+No API route uses object storage or Kafka yet, so those panels stay empty. Metrics are per process: a
+Kafka consumer run on its own would need its own metrics endpoint. There are no ETL metrics.
+
+The `/metrics` ASGI app is mounted in `app/main.py` behind a bearer token (`METRICS_TOKEN`; the endpoint
+refuses everything if it is unset, and `monitoring/prometheus/prometheus.yml` carries the local-dev value).
+The `prometheus` docker-compose service scrapes it and `grafana` shows it.
+
+Dashboards and alert rules are defined in `app/monitoring/grafana_config.py`;
+`scripts/generate_dashboards.py` writes the provisioned dashboard JSON. The alert rules are not loaded by
+Prometheus unless you export them and add them to `rule_files`.

@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # MinIO / Storage
     STORAGE_BACKEND: str = os.getenv("STORAGE_BACKEND", "minio")
     MINIO_ENDPOINT: str = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
+    # Address browsers reach MinIO at, used in download links. Empty means
+    # the same as MINIO_ENDPOINT.
+    MINIO_PUBLIC_ENDPOINT: str = os.getenv("MINIO_PUBLIC_ENDPOINT", "")
     MINIO_ACCESS_KEY: str = os.getenv("MINIO_ACCESS_KEY", "")
     MINIO_SECRET_KEY: str = os.getenv("MINIO_SECRET_KEY", "")
     MINIO_BUCKET_NAME: str = os.getenv("MINIO_BUCKET_NAME", "dataset-manager-storage")

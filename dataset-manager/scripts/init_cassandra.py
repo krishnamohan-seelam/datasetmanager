@@ -11,8 +11,12 @@ Tables:
   - users            : User accounts
 """
 
+import logging
+
 from app.cassandra_client import CassandraClient, get_cassandra_client
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 KEYSPACE = settings.CASSANDRA_KEYSPACE
 
@@ -136,37 +140,69 @@ TABLES = [
     # ── Indexes ──────────────────────────────────────────────────────
     f"CREATE INDEX IF NOT EXISTS datasets_name_idx ON {KEYSPACE}.datasets (name);",
     f"CREATE INDEX IF NOT EXISTS users_email_idx ON {KEYSPACE}.users (email);",
-
-    # ── Migrations for existing tables (safe to re-run) ──────────────
-    f"ALTER TABLE {KEYSPACE}.datasets ADD size_bytes BIGINT;",
-    f"ALTER TABLE {KEYSPACE}.datasets ADD file_format TEXT;",
-    f"ALTER TABLE {KEYSPACE}.datasets ADD status TEXT;",
-    f"ALTER TABLE {KEYSPACE}.datasets ADD batch_frequency TEXT;",
-    f"ALTER TABLE {KEYSPACE}.datasets ADD latest_batch_id UUID;",
-    f"ALTER TABLE {KEYSPACE}.datasets ADD latest_batch_date TIMESTAMP;",
-    f"ALTER TABLE {KEYSPACE}.datasets ADD total_batches INT;",
-    f"ALTER TABLE {KEYSPACE}.datasets ADD schema_version INT;",
 ]
+
+# Columns added to `datasets` after its first release. CREATE TABLE IF NOT
+# EXISTS leaves an existing table alone, so older installs need them added.
+ADDED_DATASET_COLUMNS = {
+    "size_bytes": "BIGINT",
+    "file_format": "TEXT",
+    "status": "TEXT",
+    "batch_frequency": "TEXT",
+    "latest_batch_id": "UUID",
+    "latest_batch_date": "TIMESTAMP",
+    "total_batches": "INT",
+    "schema_version": "INT",
+}
+
+
+def _existing_columns(db, table: str) -> set:
+    rows = db.execute(
+        "SELECT column_name FROM system_schema.columns "
+        "WHERE keyspace_name = %s AND table_name = %s",
+        (KEYSPACE.lower(), table),
+    )
+    return {row.column_name for row in rows}
+
+
+def _add_missing_columns(db):
+    existing = _existing_columns(db, "datasets")
+    for column, column_type in ADDED_DATASET_COLUMNS.items():
+        if column in existing:
+            continue
+        try:
+            db.execute(f"ALTER TABLE {KEYSPACE}.datasets ADD {column} {column_type};")
+        except Exception:
+            # Another process starting at the same time may have added it
+            if column not in _existing_columns(db, "datasets"):
+                raise
+        else:
+            logger.info(f"Added column datasets.{column}")
 
 
 def initialize_schema():
-    print(f"Connecting to Cassandra at {settings.CASSANDRA_HOST}:{settings.CASSANDRA_PORT}...")
+    """Create anything missing from the keyspace. Safe to run repeatedly.
 
+    Every statement is a no-op when already applied, so any error is a real
+    one and is raised.
+    """
     # The app's shared client, so startup doesn't open a second connection
     # and the standalone script gets the same bounded retry.
-    session = get_cassandra_client()
+    db = get_cassandra_client()
 
     for stmt in TABLES:
         try:
-            session.execute(stmt)
-            print(f"Executed: {stmt.strip().splitlines()[0]}...")
-        except Exception as e:
-            print(f"Error executing statement: {e}")
+            db.execute(stmt)
+        except Exception:
+            logger.error(f"Schema statement failed: {' '.join(stmt.split())}")
+            raise
 
-    print("Cassandra keyspace and tables initialization complete.")
+    _add_missing_columns(db)
+    logger.info(f"Cassandra keyspace '{KEYSPACE}' is ready")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         initialize_schema()
     finally:

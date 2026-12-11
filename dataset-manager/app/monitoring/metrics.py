@@ -1,14 +1,15 @@
 """
-Prometheus metrics and monitoring for Dataset Manager
+Prometheus metrics for Dataset Manager.
+
+Every metric here has a call site that updates it; don't define one without.
+The values are per process: a Kafka consumer run separately from the API keeps
+its own, which the API's /metrics doesn't include.
 """
 
-import logging
-from prometheus_client import Counter, Histogram, Gauge, CollectorRegistry
 import time
-from functools import wraps
 from typing import Callable
 
-logger = logging.getLogger(__name__)
+from prometheus_client import Counter, Histogram, Gauge, CollectorRegistry
 
 # Create registry
 registry = CollectorRegistry()
@@ -34,31 +35,16 @@ class DatasetManagerMetrics:
 
     api_errors_total = Counter(
         "dataset_manager_api_errors_total",
-        "Total API errors",
+        "Total API requests that failed with a server error",
         ["error_type", "endpoint"],
         registry=registry,
     )
 
     # Dataset Metrics
-    datasets_total = Gauge(
-        "dataset_manager_datasets_total", "Total number of datasets", registry=registry
-    )
-
-    dataset_rows_total = Gauge(
-        "dataset_manager_dataset_rows_total",
-        "Total rows across all datasets",
-        registry=registry,
-    )
-
-    dataset_storage_bytes = Gauge(
-        "dataset_manager_dataset_storage_bytes",
-        "Total storage used in bytes",
-        registry=registry,
-    )
-
     dataset_upload_duration_seconds = Histogram(
         "dataset_manager_dataset_upload_duration_seconds",
-        "Dataset upload duration in seconds",
+        "Time to parse and store an uploaded dataset",
+        buckets=(0.1, 0.5, 1, 5, 10, 30, 60, 300, 900),
         registry=registry,
     )
 
@@ -67,12 +53,6 @@ class DatasetManagerMetrics:
         "dataset_manager_auth_login_total",
         "Total login attempts",
         ["status"],
-        registry=registry,
-    )
-
-    active_sessions = Gauge(
-        "dataset_manager_active_sessions",
-        "Number of active sessions",
         registry=registry,
     )
 
@@ -87,15 +67,17 @@ class DatasetManagerMetrics:
     # Masking Metrics
     masking_operations_total = Counter(
         "dataset_manager_masking_operations_total",
-        "Total masking operations",
+        "Total values masked",
         ["rule_type"],
         registry=registry,
     )
 
     masking_duration_seconds = Histogram(
         "dataset_manager_masking_duration_seconds",
-        "Masking operation duration in seconds",
+        "Time to mask one value",
         ["rule_type"],
+        # Masking one value takes microseconds, far below the default buckets
+        buckets=(0.000001, 0.000005, 0.00001, 0.00005, 0.0001, 0.001, 0.01),
         registry=registry,
     )
 
@@ -114,45 +96,11 @@ class DatasetManagerMetrics:
         registry=registry,
     )
 
-    cache_size_bytes = Gauge(
-        "dataset_manager_cache_size_bytes",
-        "Cache size in bytes",
-        ["cache_type"],
-        registry=registry,
-    )
-
     # Database Metrics
     db_query_duration_seconds = Histogram(
         "dataset_manager_db_query_duration_seconds",
         "Database query duration in seconds",
         ["query_type"],
-        registry=registry,
-    )
-
-    db_connection_pool_size = Gauge(
-        "dataset_manager_db_connection_pool_size",
-        "Database connection pool size",
-        registry=registry,
-    )
-
-    # ETL Metrics
-    etl_jobs_total = Counter(
-        "dataset_manager_etl_jobs_total",
-        "Total ETL jobs",
-        ["status"],
-        registry=registry,
-    )
-
-    etl_job_duration_seconds = Histogram(
-        "dataset_manager_etl_job_duration_seconds",
-        "ETL job duration in seconds",
-        ["stage"],
-        registry=registry,
-    )
-
-    etl_rows_processed_total = Counter(
-        "dataset_manager_etl_rows_processed_total",
-        "Total rows processed by ETL",
         registry=registry,
     )
 
@@ -166,15 +114,15 @@ class DatasetManagerMetrics:
 
     kafka_messages_consumed_total = Counter(
         "dataset_manager_kafka_messages_consumed_total",
-        "Total Kafka messages consumed",
+        "Total Kafka messages handled successfully",
         ["topic"],
         registry=registry,
     )
 
     kafka_consumer_lag = Gauge(
         "dataset_manager_kafka_consumer_lag",
-        "Kafka consumer lag",
-        ["consumer_group", "topic"],
+        "Messages not yet handled, per partition",
+        ["consumer_group", "topic", "partition"],
         registry=registry,
     )
 
@@ -198,60 +146,36 @@ class DatasetManagerMetrics:
         registry=registry,
     )
 
-    # System Metrics
-    active_users = Gauge(
-        "dataset_manager_active_users", "Number of active users", registry=registry
-    )
 
+async def metrics_middleware(request, call_next: Callable):
+    """Count and time every API request"""
+    if request.url.path.startswith("/metrics"):
+        return await call_next(request)
 
-def track_api_call(endpoint: str, method: str = "GET"):
-    """Decorator to track API calls"""
-
-    def decorator(func: Callable):
-        @wraps(func)
-        async def wrapper(*args, **kwargs):
-            start_time = time.time()
-            try:
-                result = await func(*args, **kwargs)
-                status = "success"
-                DatasetManagerMetrics.api_requests_total.labels(
-                    method=method, endpoint=endpoint, status=status
-                ).inc()
-                return result
-            except Exception as e:
-                status = "error"
-                DatasetManagerMetrics.api_requests_total.labels(
-                    method=method, endpoint=endpoint, status=status
-                ).inc()
-                DatasetManagerMetrics.api_errors_total.labels(
-                    error_type=type(e).__name__, endpoint=endpoint
-                ).inc()
-                raise
-            finally:
-                duration = time.time() - start_time
-                DatasetManagerMetrics.api_request_duration_seconds.labels(
-                    method=method, endpoint=endpoint
-                ).observe(duration)
-
-        return wrapper
-
-    return decorator
-
-
-def track_operation(operation_name: str):
-    """Generic operation tracking decorator"""
-
-    def decorator(func: Callable):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            start_time = time.time()
-            try:
-                result = func(*args, **kwargs)
-                return result
-            finally:
-                duration = time.time() - start_time
-                logger.info(f"Operation {operation_name} took {duration:.2f}s")
-
-        return wrapper
-
-    return decorator
+    start = time.perf_counter()
+    status_code = 500  # what the client gets if the handler raises
+    error_type = None
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    except Exception as exc:
+        error_type = type(exc).__name__
+        raise
+    finally:
+        # The route template (/datasets/{dataset_id}), never the raw path, so
+        # ids don't create a new time series each. Requests that never reach a
+        # route (404s, rate limited) share one label.
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", "unmatched")
+        method = request.method
+        DatasetManagerMetrics.api_requests_total.labels(
+            method=method, endpoint=endpoint, status=str(status_code)
+        ).inc()
+        DatasetManagerMetrics.api_request_duration_seconds.labels(
+            method=method, endpoint=endpoint
+        ).observe(time.perf_counter() - start)
+        if status_code >= 500:
+            DatasetManagerMetrics.api_errors_total.labels(
+                error_type=error_type or f"http_{status_code}", endpoint=endpoint
+            ).inc()

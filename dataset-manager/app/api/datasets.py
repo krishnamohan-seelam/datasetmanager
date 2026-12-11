@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, Query, 
 
 from app.core.config import settings
 from app.core.security import get_current_user, require_owner_or_admin
+from app.monitoring.metrics import DatasetManagerMetrics
 from app.core.exceptions import (
     InvalidFileFormatException,
     translate_domain_exceptions,
@@ -110,32 +111,34 @@ async def upload_dataset(
         if not isinstance(parsed_masking_config, dict):
             raise InvalidFileFormatException("masking_config must be a JSON object (column_name -> mask_rule)")
 
-    # Create dataset metadata
-    dataset_id = dataset_service.create_dataset(
-        name=name,
-        owner=current_user["email"],
-        description=description,
-        tags=tags,
-        is_public=is_public,
-        file_format=file_ext[1:],
-        size_bytes=len(content),
-        status="ready",
-        batch_frequency=batch_frequency,
-    )
+    with DatasetManagerMetrics.dataset_upload_duration_seconds.time():
+        # Create dataset metadata
+        dataset_id = dataset_service.create_dataset(
+            name=name,
+            owner=current_user["email"],
+            description=description,
+            tags=tags,
+            is_public=is_public,
+            file_format=file_ext[1:],
+            size_bytes=len(content),
+            status="ready",
+            batch_frequency=batch_frequency,
+        )
 
-    # Parse and insert rows (creates batch + evolves schema automatically)
-    rows = parse_file_content(content, file_ext)
-    row_count = dataset_service.insert_rows(
-        dataset_id,
-        rows,
-        batch_date=parsed_batch_date,
-        uploaded_by=current_user["email"],
-        file_format=file_ext[1:],
-        size_bytes=len(content),
-        masking_config=parsed_masking_config,
-    )
+        # Parse and insert rows (creates batch + evolves schema automatically)
+        rows = parse_file_content(content, file_ext)
+        row_count = dataset_service.insert_rows(
+            dataset_id,
+            rows,
+            batch_date=parsed_batch_date,
+            uploaded_by=current_user["email"],
+            file_format=file_ext[1:],
+            size_bytes=len(content),
+            masking_config=parsed_masking_config,
+        )
 
-    logger.info(f"Dataset {dataset_id} uploaded by {current_user['email']}")
+        logger.info(f"Dataset {dataset_id} uploaded by {current_user['email']}")
+
     return {
         "id": str(dataset_id),
         "name": name,
@@ -338,7 +341,7 @@ async def delete_batch(
     ctx: dict = Depends(require_owner_or_admin),
 ):
     """Delete a specific batch from a dataset (owner or admin only)"""
-    deleted = batch_service.delete_batch(ctx["dataset"]["id"], batch_id)
+    deleted = dataset_service.delete_batch(ctx["dataset"]["id"], batch_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Batch not found")
 

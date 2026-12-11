@@ -227,3 +227,27 @@ class TestEnsureBucket:
             s3.ensure_bucket()
 
         assert s3.s3_client.head_bucket.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "public, expected_host",
+    [
+        ("http://localhost:9000", "http://localhost:9000/"),
+        (None, "http://minio:9000/"),
+    ],
+)
+def test_presigned_url_uses_the_public_address_when_set(public, expected_host):
+    from app.integrations.s3_storage import S3StorageService
+
+    service = S3StorageService(
+        aws_access_key_id="key",
+        aws_secret_access_key="secret",
+        bucket_name="bucket",
+        endpoint_url="http://minio:9000",
+        public_endpoint_url=public,
+    )
+
+    # Signing is local, so no server is needed
+    assert service.generate_presigned_url("d/raw/a.csv").startswith(expected_host)
+    # The API itself still talks to the internal address
+    assert service.s3_client.meta.endpoint_url == "http://minio:9000"

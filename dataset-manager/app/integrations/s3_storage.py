@@ -12,9 +12,16 @@ from botocore.exceptions import ClientError
 from botocore.exceptions import ConnectionError as BotoConnectionError
 from datetime import datetime, timedelta
 
+from app.monitoring.metrics import DatasetManagerMetrics
 from app.utils.retry import with_retry
 
 logger = logging.getLogger(__name__)
+
+
+def _timed(operation: str):
+    return DatasetManagerMetrics.s3_operation_duration_seconds.labels(
+        operation=operation
+    ).time()
 
 
 class S3StorageService:
@@ -28,7 +35,10 @@ class S3StorageService:
         bucket_name: Optional[str] = None,
         endpoint_url: Optional[str] = None,
         use_ssl: bool = True,
+        public_endpoint_url: Optional[str] = None,
     ):
+        """`public_endpoint_url` is the address clients reach the storage at,
+        when it differs from the one this process uses (e.g. inside Docker)."""
         self.aws_access_key_id = aws_access_key_id or os.getenv("AWS_ACCESS_KEY_ID")
         self.aws_secret_access_key = aws_secret_access_key or os.getenv(
             "AWS_SECRET_ACCESS_KEY"
@@ -38,9 +48,11 @@ class S3StorageService:
             "S3_BUCKET_NAME", "dataset-manager-storage"
         )
         self.endpoint_url = endpoint_url  # For MinIO support
+        self.public_endpoint_url = public_endpoint_url
         self.use_ssl = use_ssl
 
         self.s3_client = None
+        self._public_client = None
         self._connect()
 
     def _connect(self):
@@ -60,6 +72,14 @@ class S3StorageService:
                 logger.info(f"Connecting to MinIO at: {self.endpoint_url}")
 
             self.s3_client = boto3.client("s3", **client_kwargs)
+
+            # A URL's signature covers its host, so links for clients have to
+            # be signed for the public address; rewriting them would break them
+            if self.public_endpoint_url and self.public_endpoint_url != self.endpoint_url:
+                self._public_client = boto3.client(
+                    "s3",
+                    **{**client_kwargs, "endpoint_url": self.public_endpoint_url},
+                )
             logger.info(f"Created S3 client for bucket: {self.bucket_name}")
         except Exception as e:
             logger.error(f"Failed to connect to S3/MinIO: {str(e)}")
@@ -155,9 +175,11 @@ class S3StorageService:
                 extra_args["Metadata"].update({k: str(v) for k, v in metadata.items()})
 
             # Upload file
-            self.s3_client.upload_fileobj(
-                file_obj, self.bucket_name, s3_key, ExtraArgs=extra_args
-            )
+            with _timed("upload"):
+                self.s3_client.upload_fileobj(
+                    file_obj, self.bucket_name, s3_key, ExtraArgs=extra_args
+                )
+            DatasetManagerMetrics.s3_upload_bytes_total.inc(file_size)
 
             logger.info(f"Uploaded file to S3: s3://{self.bucket_name}/{s3_key}")
             return s3_key
@@ -181,11 +203,25 @@ class S3StorageService:
         """
         try:
             if local_path:
-                self.s3_client.download_file(self.bucket_name, file_key, local_path)
+                with _timed("download"):
+                    self.s3_client.download_file(
+                        self.bucket_name, file_key, local_path
+                    )
+                if os.path.isfile(local_path):
+                    DatasetManagerMetrics.s3_download_bytes_total.inc(
+                        os.path.getsize(local_path)
+                    )
                 logger.info(f"Downloaded file from S3 to {local_path}")
                 return local_path
             else:
-                obj = self.s3_client.get_object(Bucket=self.bucket_name, Key=file_key)
+                with _timed("download"):
+                    obj = self.s3_client.get_object(
+                        Bucket=self.bucket_name, Key=file_key
+                    )
+                # Counted when handed to the caller, who streams the body
+                DatasetManagerMetrics.s3_download_bytes_total.inc(
+                    obj.get("ContentLength", 0)
+                )
                 logger.info(f"Downloaded file from S3: {file_key}")
                 return obj["Body"]
 
@@ -196,7 +232,8 @@ class S3StorageService:
     def delete_file(self, file_key: str) -> bool:
         """Delete file from S3"""
         try:
-            self.s3_client.delete_object(Bucket=self.bucket_name, Key=file_key)
+            with _timed("delete"):
+                self.s3_client.delete_object(Bucket=self.bucket_name, Key=file_key)
             logger.info(f"Deleted file from S3: {file_key}")
             return True
         except ClientError as e:
@@ -239,7 +276,9 @@ class S3StorageService:
             Presigned URL
         """
         try:
-            url = self.s3_client.generate_presigned_url(
+            # Signing happens locally; the public address is never contacted
+            signer = self._public_client or self.s3_client
+            url = signer.generate_presigned_url(
                 "get_object",
                 Params={"Bucket": self.bucket_name, "Key": file_key},
                 ExpiresIn=expiration_hours * 3600,

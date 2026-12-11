@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
+from ..monitoring.metrics import DatasetManagerMetrics
+
 logger = logging.getLogger(__name__)
 
 
@@ -110,6 +112,15 @@ class PaginationCacheService:
         search_hash = hashlib.md5((search or "").encode()).hexdigest()[:8]
         return f"datasets:list:{page}:{page_size}:{search_hash}"
 
+    @staticmethod
+    def _count_lookup(cache_type: str, hit: bool):
+        counter = (
+            DatasetManagerMetrics.cache_hits_total
+            if hit
+            else DatasetManagerMetrics.cache_misses_total
+        )
+        counter.labels(cache_type=cache_type).inc()
+
     # ── Row page cache ──────────────────────────────────────────
 
     def get_rows_page(
@@ -120,6 +131,7 @@ class PaginationCacheService:
             return None
         try:
             raw = self.client.get(self._rows_key(req, schema_rev))
+            self._count_lookup("rows", raw is not None)
             if raw is None:
                 return None
             data = json.loads(raw)
@@ -159,6 +171,7 @@ class PaginationCacheService:
         try:
             key = self._datasets_list_key(page, page_size, search)
             raw = self.client.get(key)
+            self._count_lookup("datasets_list", raw is not None)
             if raw is None:
                 return None
             data = json.loads(raw)

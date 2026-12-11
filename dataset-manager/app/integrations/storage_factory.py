@@ -47,6 +47,7 @@ def get_storage_service() -> StorageBackend:
             # fails startup outside development if these are unset.
             return S3StorageService(
                 endpoint_url=settings.MINIO_ENDPOINT,
+                public_endpoint_url=settings.MINIO_PUBLIC_ENDPOINT or None,
                 aws_access_key_id=settings.MINIO_ACCESS_KEY,
                 aws_secret_access_key=settings.MINIO_SECRET_KEY,
                 bucket_name=settings.MINIO_BUCKET_NAME,

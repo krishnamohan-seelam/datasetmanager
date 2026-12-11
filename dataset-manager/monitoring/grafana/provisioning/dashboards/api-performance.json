@@ -1,19 +1,19 @@
 {
   "title": "Dataset Manager - API Performance",
-  "description": "Real-time API performance and endpoint metrics",
+  "description": "Request rate, latency and errors by endpoint",
   "timezone": "UTC",
   "refresh": "30s",
   "panels": [
     {
       "id": 1,
       "title": "Request Rate",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "rate(http_requests_total[5m])",
-          "legendFormat": "{{method}} {{path}}"
+          "expr": "sum by (method, endpoint) (rate(dataset_manager_api_requests_total[5m]))",
+          "legendFormat": "{{method}} {{endpoint}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -24,13 +24,13 @@
     {
       "id": 2,
       "title": "Response Time (p95)",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, http_request_duration_seconds_bucket)",
-          "legendFormat": "{{path}}"
+          "expr": "histogram_quantile(0.95, sum by (le, endpoint) (rate(dataset_manager_api_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "{{endpoint}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 12,
         "y": 0,
@@ -40,14 +40,14 @@
     },
     {
       "id": 3,
-      "title": "Error Rate",
+      "title": "Server Errors",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "rate(http_requests_total{status=~\"5..\"}[5m])",
-          "legendFormat": "{{path}}"
+          "expr": "sum by (endpoint, error_type) (rate(dataset_manager_api_errors_total[5m]))",
+          "legendFormat": "{{endpoint}} {{error_type}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 0,
         "y": 8,
@@ -57,14 +57,14 @@
     },
     {
       "id": 4,
-      "title": "Active Requests",
+      "title": "Rate Limited Requests",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "http_requests_in_progress",
-          "legendFormat": "{{path}}"
+          "expr": "sum(rate(dataset_manager_api_requests_total{status=\"429\"}[5m]))",
+          "legendFormat": "429"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 12,
         "y": 8,
@@ -74,13 +74,14 @@
     },
     {
       "id": 5,
-      "title": "Dataset Upload Size Distribution",
+      "title": "Logins",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, dataset_upload_bytes_bucket)"
+          "expr": "sum by (status) (rate(dataset_manager_auth_login_total[5m]))",
+          "legendFormat": "{{status}}"
         }
       ],
-      "type": "graph",
       "gridPos": {
         "x": 0,
         "y": 16,
@@ -90,14 +91,14 @@
     },
     {
       "id": 6,
-      "title": "Top 10 Slowest Endpoints",
+      "title": "Dataset Upload Time (p95)",
+      "type": "timeseries",
       "targets": [
         {
-          "expr": "topk(10, histogram_quantile(0.95, http_request_duration_seconds_bucket))",
-          "legendFormat": "{{path}}"
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(dataset_manager_dataset_upload_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95"
         }
       ],
-      "type": "table",
       "gridPos": {
         "x": 12,
         "y": 16,

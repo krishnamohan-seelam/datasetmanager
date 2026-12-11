@@ -54,11 +54,11 @@ a single cache layer exists.
   Handler factories `create_upload_event_handler` / `create_etl_trigger_handler` are meant to be wired to
   an Airflow client / workflow executor (see `07-etl-orchestration.md`).
 - Both retry the initial broker connection using `app/utils/retry.py`.
-- **Neither Kafka nor a consumer process is started anywhere in `app/main.py`** or in
-  `docker-compose.yml` — the producer/consumer code exists and is presumably exercised by
-  tests/standalone scripts, but there is no wired-up "Kafka is running and consumed" path in the services
-  that ship via Docker Compose. Treat Kafka as present-in-code, not present-in-the-default-runtime, until
-  it's explicitly started.
+- `docker-compose.yml` runs a single-node broker (`kafka` service): containers reach it at `kafka:29092`,
+  programs on the host at `localhost:9092`. **Nothing in the app publishes or consumes yet**, and no
+  consumer process is started.
+- MinIO download links are signed for `MINIO_PUBLIC_ENDPOINT` (the address a browser can reach) when it is
+  set, while the API itself keeps using `MINIO_ENDPOINT`.
 
 ## Cassandra client
 

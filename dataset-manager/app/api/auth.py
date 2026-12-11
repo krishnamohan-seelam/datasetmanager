@@ -11,6 +11,7 @@ from app.auth_utils import User, create_access_token
 from app.core.security import get_current_user
 from app.schemas.common import AuthResponse, RegisterRequest, LoginRequest, UserBase
 from app.api.dependencies import get_db, logger
+from app.monitoring.metrics import DatasetManagerMetrics
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 
@@ -104,6 +105,7 @@ def login(login_data: LoginRequest):
         access_token = create_access_token({"sub": user.email, "role": user.role})
 
         logger.info(f"User {email} logged in successfully")
+        DatasetManagerMetrics.auth_login_total.labels(status="success").inc()
         return AuthResponse(
             token=access_token,
             access_token=access_token,
@@ -111,8 +113,10 @@ def login(login_data: LoginRequest):
             message="Login successful",
         )
     except HTTPException:
+        DatasetManagerMetrics.auth_login_total.labels(status="failure").inc()
         raise
     except Exception as e:
+        DatasetManagerMetrics.auth_login_total.labels(status="error").inc()
         logger.error(f"Login failed: {e}")
         raise HTTPException(status_code=500, detail="Login failed")
 

@@ -184,6 +184,10 @@ class BatchService:
         Delete a specific batch — removes batch registry entry
         and the corresponding rows from the ds_rows_* table.
 
+        Doesn't touch the totals on the dataset; callers deleting a batch of a
+        live dataset use DatasetService.delete_batch. Returns False if the
+        batch doesn't exist or another request deleted it first.
+
         Invalidates the pagination cache on success (Mandatory #15's
         batch-delete half — the row/column half was closed in Module 6).
         Without this, a cached row page for the deleted batch kept being
@@ -217,8 +221,13 @@ class BatchService:
             query = f"""
                 DELETE FROM {self.keyspace}.dataset_batches
                 WHERE dataset_id = %s AND batch_date = %s AND batch_id = %s
+                IF EXISTS
             """
-            self.db.execute(query, [dataset_id, batch["batch_date"], batch_id])
+            result = self.db.execute(query, [dataset_id, batch["batch_date"], batch_id])
+            # Only one of two concurrent deletes may report success, or the
+            # batch would be subtracted from the dataset totals twice
+            if not result.was_applied:
+                return False
 
             try:
                 self._get_pagination_cache().invalidate_dataset(dataset_id)
