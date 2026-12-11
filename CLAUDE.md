@@ -65,9 +65,9 @@ Kafka `:9092` · Prometheus `:9090` · Grafana `:3001`.
 ## Architecture
 
 ### Backend request flow
-`app/main.py` builds the FastAPI app, registers exception handlers, CORS, the audit-logging middleware
-(`app/middleware/rate_limit_audit.py` — rate limiting is implemented but currently commented out in
-`main.py`), mounts `/metrics` (Prometheus via `app/monitoring/metrics.py`), and on startup calls
+`app/main.py` builds the FastAPI app, registers exception handlers, CORS, the audit-logging and
+rate-limiting middleware (`app/middleware/rate_limit_audit.py`), mounts `/metrics` (Prometheus via
+`app/monitoring/metrics.py`, requires the `METRICS_TOKEN` bearer token), and on startup calls
 `scripts/init_cassandra.initialize_schema()`. Routers are aggregated in `app/api/__init__.py`
 (`all_routers`) from `health`, `auth`, `datasets`, `rows`, `permissions`, `admin` — add new endpoint
 modules there. `app/api/dependencies.py` holds shared service singletons (`DatasetService`,
@@ -108,11 +108,11 @@ static per-column flag — non-privileged roles see masked values at read time.
 `S3StorageService` (the latter configured differently for MinIO vs. real AWS S3). Always go through this
 factory rather than instantiating a storage backend directly, so storage stays swappable per environment.
 
-### Event-driven audit logging
-Kafka producer/consumer live in `app/integrations/kafka_producer.py` /
-`kafka_consumer.py`. The audit-logging middleware in `app/middleware/rate_limit_audit.py` publishes an
-event per API request for compliance/audit trail purposes, separate from Python application logging
-(`app/utils/log_formatter.py`).
+### Audit logging and Kafka
+The audit-logging middleware in `app/middleware/rate_limit_audit.py` writes one row per API request to
+the Cassandra `audit_log` table for compliance/audit trail purposes, separate from Python application
+logging (`app/utils/log_formatter.py`). Kafka producer/consumer live in
+`app/integrations/kafka_producer.py` / `kafka_consumer.py`; the app does not call them yet.
 
 ### ETL pipeline
 `airflow/dags/dataset_etl_pipeline.py` defines the Airflow DAG for scheduled dataset validation/ingestion,
@@ -134,6 +134,6 @@ calls there rather than calling axios directly from components/pages. Routing is
 
 - RBAC: Admin / Owner / Viewer, enforced via `PermissionService`.
 - Data masking is automatic for non-admin users based on `MaskingRule`.
-- Every data access/modification is audit-logged to Kafka.
-- Rate limiting middleware exists for brute-force/API-abuse protection but is disabled by default in
-  `app/main.py` (commented out) — enable deliberately for anything resembling production use.
+- Every API request is audit-logged to the Cassandra `audit_log` table.
+- Requests are rate-limited per client IP (`RATE_LIMIT_PER_MINUTE`, counters in Redis).
+- CORS allows only the origins in `CORS_ALLOWED_ORIGINS`.

@@ -32,34 +32,39 @@ anyone with direct Cassandra access (or a code path that bypasses the row-read s
 data. Masking is driven by the caller's resolved role for that dataset (admin generally exempt,
 non-admin masked), consistent with the pagination cache keying by role (`03-service-layer.md`).
 
+## CORS
+
+`CORSMiddleware` allows only the origins in `CORS_ALLOWED_ORIGINS` (comma-separated, default the Vite dev
+server on `localhost:5173` / `127.0.0.1:5173`). `Settings` rejects `*`, because credentials are allowed.
+
+## Middleware order
+
+A request passes through CORS, then audit logging, then rate limiting. So rate-limited (429) requests are
+audited and carry CORS headers, while CORS preflights are answered before either.
+
 ## Audit logging
 
-`app/middleware/rate_limit_audit.py`'s `audit_logging_middleware` is registered unconditionally in
-`app/main.py` and runs on every request. **Verified: it only writes to the Python application log**
-(`AuditLogger.log_request`/`log_data_access`/`log_permission_change` all end in `logger.info(...)`). It
-does **not** write to the `audit_log` Cassandra table and does **not** publish to Kafka — a
-repo-wide search (`grep -rl "audit_log" app/ scripts/`) shows `audit_log` is referenced only in
-`scripts/init_cassandra.py`'s `CREATE TABLE` statement; nothing in `app/` ever inserts into it or reads
-from it. The table is created and otherwise dead. Likewise no code path calls the Kafka producer from
-the audit middleware. Any claim of a persisted, queryable audit trail (e.g. for compliance) is **not
-currently true** — today "audit logging" means lines in stdout/the app logger, which are not retained
-anywhere beyond normal log retention. Building a real audit trail would mean either writing
-`AuditLogger` methods to the `audit_log` table directly, or wiring them to publish via
-`get_kafka_producer()` as originally intended.
+`audit_logging_middleware` (`app/middleware/rate_limit_audit.py`) writes one row per request to the
+Cassandra `audit_log` table. The only exception is successful `/metrics` scrapes.
 
-## Rate limiting — present but inert
+- **Identity** comes from a valid JWT on the request, otherwise `anonymous`. Client-set headers are not
+  trusted.
+- **Partitioning**: routes with a `{dataset_id}` write to that dataset's partition. Everything else goes
+  to one partition per UTC day, `AuditLogger.general_partition(day)`.
+- **Failure**: a failed write is logged at ERROR with the full record; the request still succeeds.
+- `AuditLogger.log_data_access` and `log_permission_change` write to the same table, but no route calls
+  them yet.
 
-`rate_limit_audit.py` also defines `RateLimiter` and `rate_limit_middleware`, but in `app/main.py` the
-block that wires it up is **commented out**:
-```python
-# rate_limiter = RateLimiter(requests_per_minute=60)
-# async def _rate_limit_dispatch(request, call_next):
-#     return await rate_limit_middleware(request, call_next, rate_limiter)
-# app.add_middleware(BaseHTTPMiddleware, dispatch=_rate_limit_dispatch)
-```
-The README's "Rate Limiting: Integrated middleware to prevent brute-force and API abuse" describes code
-that exists but is not active in the running app. Treat the API today as **not** rate-limited unless this
-is re-enabled.
+Nothing publishes audit events to Kafka, and no API endpoint reads the table.
+
+## Rate limiting
+
+`RateLimiter` allows `RATE_LIMIT_PER_MINUTE` (default 60) requests per client IP per clock minute and
+answers 429 with `Retry-After` beyond that. Counters live in Redis, so the limit holds across worker
+processes. If Redis is unreachable, each process falls back to counting in memory.
+
+The client IP is the connection's peer address. Behind a reverse proxy, configure uvicorn's
+`--forwarded-allow-ips`, or all users share one limit.
 
 ## Monitoring
 
@@ -74,7 +79,8 @@ permissions (`permission_checks_total`), masking (`masking_operations_total`,
 `kafka_messages_consumed_total`, `kafka_consumer_lag`), and S3 (`s3_upload_bytes_total`,
 `s3_download_bytes_total`, `s3_operation_duration_seconds`). A `track_api_call` decorator/helper wraps
 endpoints to populate the API-level metrics. The `/metrics` ASGI app is mounted in `app/main.py` via
-`prometheus_client.make_asgi_app`, scraped by the `prometheus` docker-compose service, visualized by
+`prometheus_client.make_asgi_app` behind a bearer token (`METRICS_TOKEN`; the endpoint refuses everything
+if it is unset, and `monitoring/prometheus/prometheus.yml` carries the local-dev value), scraped by the `prometheus` docker-compose service, visualized by
 `grafana` (provisioning config under `dataset-manager/monitoring/`). Given that Kafka/ETL aren't wired
 into the default running stack (`05-integration-layer.md`, `07-etl-orchestration.md`), their metrics will
 likely sit at zero in a default `docker-compose up` — don't read a flat `etl_jobs_total`/

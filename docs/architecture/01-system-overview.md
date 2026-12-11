@@ -48,8 +48,8 @@ run separately if exercised.
 
 1. Browser calls `GET /api/v1/datasets/{id}/rows` with a JWT bearer token (frontend's `axios.ts`
    attaches it; see `src/api/`).
-2. `audit_logging_middleware` (always on) logs the request; rate limiting middleware exists but is
-   disabled (see `06-cross-cutting-concerns.md`).
+2. Middleware checks CORS, records the request in the `audit_log` table, and applies the per-IP rate
+   limit (see `06-cross-cutting-concerns.md`).
 3. FastAPI resolves the route in `app/api/rows.py`, which depends on `get_current_user` /
    `require_role` (`app/core/security.py`) to authenticate and resolve role.
 4. `PermissionService.is_dataset_accessible` checks the caller's per-dataset role.

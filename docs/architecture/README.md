@@ -29,8 +29,6 @@ cross-cutting concern:
 
 ## Known gaps / inconsistencies found while deriving this (worth fixing, not just documenting around)
 
-- Rate limiting middleware (`app/middleware/rate_limit_audit.py`) is implemented but **commented out** in
-  `app/main.py` — it does not run today.
 - `app/cassandra_client.py` and `app/auth_utils.py` live directly under `app/` rather than in `core/` or
   `integrations/`, breaking the otherwise consistent package layout.
 - Frontend has `vitest` and `@playwright/test` as devDependencies but no test files, no `npm test` script,

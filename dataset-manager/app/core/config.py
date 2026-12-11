@@ -11,6 +11,7 @@ _PLACEHOLDER_SECRETS = {
     "your-secret-key",
     "your-secret-key-for-local-dev",
     "minioadmin",
+    "dev-metrics-token",
 }
 
 _SECRET_FIELDS = ("SECRET_KEY", "JWT_SECRET_KEY", "MINIO_ACCESS_KEY", "MINIO_SECRET_KEY")
@@ -33,6 +34,15 @@ class Settings(BaseSettings):
     # Redis
     REDIS_HOST: str = os.getenv("REDIS_HOST", "localhost")
     REDIS_PORT: int = int(os.getenv("REDIS_PORT", 6379))
+
+    # Browser origins allowed to call the API, comma-separated
+    CORS_ALLOWED_ORIGINS: str = os.getenv(
+        "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    )
+    # Requests per client IP per minute
+    RATE_LIMIT_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", 60))
+    # Bearer token required to read /metrics; empty closes the endpoint
+    METRICS_TOKEN: str = os.getenv("METRICS_TOKEN", "")
 
     # MinIO / Storage
     STORAGE_BACKEND: str = os.getenv("STORAGE_BACKEND", "minio")
@@ -58,6 +68,32 @@ class Settings(BaseSettings):
 
     class Config:
         case_sensitive = True
+
+    @property
+    def cors_allowed_origins(self) -> list:
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.CORS_ALLOWED_ORIGINS.split(",")
+            if origin.strip()
+        ]
+
+    @field_validator("CORS_ALLOWED_ORIGINS")
+    @classmethod
+    def _no_wildcard_origin(cls, value: str) -> str:
+        # Credentials are allowed, so any site could act as a logged-in user
+        if "*" in value:
+            raise ValueError("CORS_ALLOWED_ORIGINS must list exact origins, not '*'")
+        return value
+
+    @field_validator("METRICS_TOKEN")
+    @classmethod
+    def _no_placeholder_metrics_token_outside_dev(cls, value: str) -> str:
+        app_env = os.getenv("APP_ENV", "development")
+        if app_env != "development" and value in _PLACEHOLDER_SECRETS:
+            raise ValueError(
+                f"METRICS_TOKEN must not be a placeholder when APP_ENV={app_env!r}"
+            )
+        return value
 
     @field_validator(*_SECRET_FIELDS)
     @classmethod

@@ -12,12 +12,15 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.utils.log_formatter import app_logger
 from app.api import all_routers
+from app.core.config import settings
 from app.cassandra_client import CassandraClient
 from app.integrations.storage_factory import get_storage_service
 from app.middleware.rate_limit_audit import (
     RateLimiter,
     rate_limit_middleware,
     audit_logging_middleware,
+    create_rate_limit_redis,
+    require_bearer_token,
 )
 from scripts.init_cassandra import initialize_schema
 
@@ -77,22 +80,31 @@ async def general_exception_handler(request: Request, exc: Exception):
 # ---------------------------------------------------------------------------
 # Middleware
 # ---------------------------------------------------------------------------
+# Each add_middleware call wraps the ones before it, so a request passes
+# through CORS, then audit logging, then rate limiting. That way rejected (429)
+# requests are audited and still carry CORS headers.
+rate_limiter = RateLimiter(
+    requests_per_minute=settings.RATE_LIMIT_PER_MINUTE,
+    redis_client=create_rate_limit_redis(),
+)
+
+
+async def _rate_limit_dispatch(request, call_next):
+    return await rate_limit_middleware(request, call_next, rate_limiter)
+
+
+app.add_middleware(BaseHTTPMiddleware, dispatch=_rate_limit_dispatch)
+
+# Audit logging middleware — records all API requests in Cassandra
+app.add_middleware(BaseHTTPMiddleware, dispatch=audit_logging_middleware)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Audit logging middleware — logs all API requests
-app.add_middleware(BaseHTTPMiddleware, dispatch=audit_logging_middleware)
-
-# Rate limiting (uncomment for production; may interfere with dev testing)
-# rate_limiter = RateLimiter(requests_per_minute=60)
-# async def _rate_limit_dispatch(request, call_next):
-#     return await rate_limit_middleware(request, call_next, rate_limiter)
-# app.add_middleware(BaseHTTPMiddleware, dispatch=_rate_limit_dispatch)
 
 
 from prometheus_client import make_asgi_app
@@ -102,6 +114,8 @@ from app.monitoring.metrics import registry
 for router in all_routers:
     app.include_router(router)
 
-# Add prometheus metrics endpoint
-metrics_app = make_asgi_app(registry=registry)
+# Add prometheus metrics endpoint (needs the METRICS_TOKEN bearer token)
+metrics_app = require_bearer_token(
+    make_asgi_app(registry=registry), settings.METRICS_TOKEN
+)
 app.mount("/metrics", metrics_app)

@@ -7,3 +7,7 @@ scrape_configs:
     static_configs:
       - targets: ["fastapi:8000"]
     metrics_path: "/metrics"
+    # Must match the API's METRICS_TOKEN (this is the local-dev value)
+    authorization:
+      type: Bearer
+      credentials: "dev-metrics-token"
