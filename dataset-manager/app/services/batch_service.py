@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID, uuid4
 
-from ..cassandra_client import CassandraClient
+from ..cassandra_client import CassandraClient, get_cassandra_client
 from ..core.config import settings
 from ..core.exceptions import DatabaseException
 from .naming import dataset_table_name
@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 class BatchService:
     """Service for dataset batch lifecycle management"""
 
-    def __init__(self):
-        self.db = CassandraClient([settings.CASSANDRA_HOST], settings.CASSANDRA_PORT)
+    def __init__(self, db: Optional[CassandraClient] = None):
+        self.db = db if db is not None else get_cassandra_client()
         self.keyspace = settings.CASSANDRA_KEYSPACE
         self._pagination_cache = None
 

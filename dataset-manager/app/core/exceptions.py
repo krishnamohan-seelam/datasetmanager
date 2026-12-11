@@ -53,6 +53,12 @@ class DatabaseException(DatasetManagerException):
     pass
 
 
+class CassandraUnavailableError(DatabaseException):
+    """Raised when no Cassandra connection can be established"""
+
+    pass
+
+
 # Maps each known domain exception to the HTTP status it should surface as.
 # Anything not listed here (including a bare DatasetManagerException) falls
 # back to 500 in translate_domain_exceptions below.
@@ -63,6 +69,7 @@ _EXCEPTION_STATUS_MAP = {
     DatasetAlreadyExistsException: 409,
     UploadFailedException: 500,
     DatabaseException: 500,
+    CassandraUnavailableError: 503,
 }
 
 

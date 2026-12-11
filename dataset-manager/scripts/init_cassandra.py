@@ -11,7 +11,7 @@ Tables:
   - users            : User accounts
 """
 
-from cassandra.cluster import Cluster
+from app.cassandra_client import CassandraClient, get_cassandra_client
 from app.core.config import settings
 
 KEYSPACE = settings.CASSANDRA_KEYSPACE
@@ -152,8 +152,9 @@ TABLES = [
 def initialize_schema():
     print(f"Connecting to Cassandra at {settings.CASSANDRA_HOST}:{settings.CASSANDRA_PORT}...")
 
-    cluster = Cluster([settings.CASSANDRA_HOST], port=settings.CASSANDRA_PORT, protocol_version=5)
-    session = cluster.connect()
+    # The app's shared client, so startup doesn't open a second connection
+    # and the standalone script gets the same bounded retry.
+    session = get_cassandra_client()
 
     for stmt in TABLES:
         try:
@@ -163,8 +164,10 @@ def initialize_schema():
             print(f"Error executing statement: {e}")
 
     print("Cassandra keyspace and tables initialization complete.")
-    cluster.shutdown()
 
 
 if __name__ == "__main__":
-    initialize_schema()
+    try:
+        initialize_schema()
+    finally:
+        CassandraClient.shutdown_shared()

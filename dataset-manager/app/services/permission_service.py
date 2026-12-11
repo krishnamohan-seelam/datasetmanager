@@ -3,11 +3,11 @@ Permission management service
 """
 
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from uuid import UUID
 from datetime import datetime
 
-from ..cassandra_client import CassandraClient
+from ..cassandra_client import CassandraClient, get_cassandra_client
 from ..core.exceptions import DatabaseException
 from ..core.config import settings
 
@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 class PermissionService:
     """Service for managing dataset permissions"""
 
-    def __init__(self):
-        self.db = CassandraClient([settings.CASSANDRA_HOST], settings.CASSANDRA_PORT)
+    def __init__(self, db: Optional[CassandraClient] = None):
+        self.db = db if db is not None else get_cassandra_client()
         self.keyspace = settings.CASSANDRA_KEYSPACE
 
     def grant_permission(self, dataset_id: UUID, user_email: str, role: str) -> bool:

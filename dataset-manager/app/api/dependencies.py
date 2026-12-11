@@ -12,8 +12,7 @@ from typing import List
 import pandas as pd
 
 from app.auth_utils import User, create_access_token, decode_access_token
-from app.cassandra_client import CassandraClient
-from app.core.config import settings
+from app.cassandra_client import CassandraClient, get_cassandra_client
 from app.core.exceptions import InvalidFileFormatException
 from app.services.dataset_service import DatasetService
 from app.services.permission_service import PermissionService
@@ -24,21 +23,20 @@ from app.utils.log_formatter import app_logger
 # Logger
 logger = app_logger
 
-# Service singletons
-dataset_service = DatasetService()
-permission_service = PermissionService()
-schema_service = SchemaService()
-batch_service = BatchService()
-
 
 def get_db() -> CassandraClient:
     """Return the shared Cassandra client, used directly for auth/admin
-    queries that don't go through a service. CassandraClient is itself a
-    singleton (see app/cassandra_client.py), so this doesn't open a new
-    connection — it just avoids constructing it as an import-time side
-    effect, which made this module harder to mock in tests. Call sites use
-    this instead of importing a module-level `db`."""
-    return CassandraClient([settings.CASSANDRA_HOST], settings.CASSANDRA_PORT)
+    queries that don't go through a service. Call sites use this instead of
+    importing a module-level `db`."""
+    return get_cassandra_client()
+
+
+# Service singletons, all on the one shared Cassandra session
+_db = get_db()
+dataset_service = DatasetService(db=_db)
+permission_service = PermissionService(db=_db)
+schema_service = SchemaService(db=_db)
+batch_service = BatchService(db=_db)
 
 
 def parse_file_content(content: bytes, file_ext: str) -> List[dict]:

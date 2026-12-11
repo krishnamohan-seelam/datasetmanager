@@ -2,52 +2,77 @@
 CassandraClient singleton for connection pooling
 """
 
-from cassandra.cluster import Cluster, Session,NoHostAvailable
-from cassandra.policies import RoundRobinPolicy
+import logging
 from threading import Lock
-import time
+
+from cassandra.cluster import Cluster, Session
+from cassandra.policies import RoundRobinPolicy
+
+from .core.config import settings
+from .core.exceptions import CassandraUnavailableError
+from .utils.retry import with_retry
+
+logger = logging.getLogger(__name__)
+
 
 class CassandraClient:
+    """Process-wide Cassandra session. Every construction returns the same
+    connected instance; arguments only matter for the call that connects."""
+
     _instance = None
     _lock = Lock()
 
-    def __new__(cls, contact_points=None, port=9042):
+    def __new__(cls, contact_points=None, port=None):
         with cls._lock:
             if cls._instance is None:
-                cls._instance = super().__new__(cls)
-                cls._instance._init(contact_points, port)
+                instance = super().__new__(cls)
+                instance._init(
+                    contact_points or [settings.CASSANDRA_HOST],
+                    port or settings.CASSANDRA_PORT,
+                )
+                # Cached only once connected, so a failed attempt doesn't
+                # leave a session-less instance behind for the next caller.
+                cls._instance = instance
             return cls._instance
 
     def _init(self, contact_points, port):
-
-
         # Ensure contact_points don't have http:// prefix
-        cleaned_points = [p.replace("http://", "").replace("https://", "").split(":")[0] for p in (contact_points or ["localhost"])]
-        
-        self.cluster = Cluster(
-            cleaned_points,
-            port=port,
-            protocol_version=5,  # Explicitly set protocol version for Cassandra 4.x
-            load_balancing_policy=RoundRobinPolicy(),
-        )
-        
-        # Retry connection until successful
-        max_retries = 30
-        retry_interval = 5
-        
-        for i in range(max_retries):
+        cleaned_points = [
+            p.replace("http://", "").replace("https://", "").split(":")[0]
+            for p in contact_points
+        ]
+        address = f"{cleaned_points}:{port}"
+        max_wait = settings.CASSANDRA_CONNECT_MAX_WAIT_SECONDS
+
+        def connect():
+            # A new Cluster per attempt: the driver shuts a Cluster down when
+            # connect() fails, and it can't be reused afterwards.
+            cluster = Cluster(
+                cleaned_points,
+                port=port,
+                protocol_version=5,  # Explicitly set protocol version for Cassandra 4.x
+                load_balancing_policy=RoundRobinPolicy(),
+            )
             try:
-                self.session: Session = self.cluster.connect()
-                print(f"Successfully connected to Cassandra at {cleaned_points}:{port}")
-                return
-            except NoHostAvailable as e:
-                print(f"Waiting for Cassandra... ({i+1}/{max_retries})")
-                time.sleep(retry_interval)
-            except Exception as e:
-                print(f"Unexpected error connecting to Cassandra: {e}")
-                time.sleep(retry_interval)
-        
-        raise Exception("Could not connect to Cassandra after multiple retries")
+                return cluster, cluster.connect()
+            except Exception:
+                cluster.shutdown()
+                raise
+
+        try:
+            cluster, session = with_retry(
+                connect,
+                max_total_wait=max_wait,
+                description=f"Connecting to Cassandra at {address}",
+            )
+        except Exception as exc:
+            message = f"Could not connect to Cassandra at {address}: {exc}"
+            logger.error(message)
+            raise CassandraUnavailableError(message) from exc
+
+        self.cluster: Cluster = cluster
+        self.session: Session = session
+        logger.info(f"Connected to Cassandra at {address}")
 
     def execute(self, query, parameters=None):
         return self.session.execute(query, parameters)
@@ -56,9 +81,21 @@ class CassandraClient:
         return self.session.prepare(query)
 
     def shutdown(self):
-        self.cluster.shutdown()
+        """Close the connection. The next construction reconnects."""
+        cls = type(self)
+        with cls._lock:
+            self.cluster.shutdown()
+            if cls._instance is self:
+                cls._instance = None
+
+    @classmethod
+    def shutdown_shared(cls):
+        """Close the shared connection, if one was ever opened."""
+        instance = cls._instance
+        if instance is not None:
+            instance.shutdown()
 
 
-# Usage:
-# client = CassandraClient(["localhost"], 9042)
-# result = client.execute("SELECT * FROM dataset_manager.datasets LIMIT 1;")
+def get_cassandra_client() -> CassandraClient:
+    """Return the shared client, connecting on first use."""
+    return CassandraClient()

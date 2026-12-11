@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from datetime import datetime
 from io import StringIO, BytesIO
 
-from ..cassandra_client import CassandraClient
+from ..cassandra_client import CassandraClient, get_cassandra_client
 from ..core.exceptions import (
     DatasetNotFoundException,
     DatasetAlreadyExistsException,
@@ -35,15 +35,15 @@ logger = logging.getLogger(__name__)
 class DatasetService:
     """Service for dataset management operations"""
 
-    def __init__(self):
-        self.db = CassandraClient([settings.CASSANDRA_HOST], settings.CASSANDRA_PORT)
+    def __init__(self, db: Optional[CassandraClient] = None):
+        self.db = db if db is not None else get_cassandra_client()
         self.keyspace = settings.CASSANDRA_KEYSPACE
         self.cache = PaginationCacheService(
             host=settings.REDIS_HOST,
             port=settings.REDIS_PORT,
         )
-        self.schema_service = SchemaService()
-        self.batch_service = BatchService()
+        self.schema_service = SchemaService(db=self.db)
+        self.batch_service = BatchService(db=self.db)
 
     # Common CQL reserved words a real-world column name is plausibly named
     # after (not an exhaustive grammar — Normal #17's gap is columns like

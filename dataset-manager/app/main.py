@@ -12,6 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.utils.log_formatter import app_logger
 from app.api import all_routers
+from app.cassandra_client import CassandraClient
 from app.middleware.rate_limit_audit import (
     RateLimiter,
     rate_limit_middleware,
@@ -27,12 +28,26 @@ app = FastAPI(title="Dataset Manager API", version="1.0.0")
 
 
 # ---------------------------------------------------------------------------
-# Startup
+# Startup / shutdown
 # ---------------------------------------------------------------------------
 @app.on_event("startup")
 def startup_event():
     """Initialize database schema on startup"""
-    initialize_schema()
+    try:
+        initialize_schema()
+    except Exception as exc:
+        logger.critical(
+            f"Startup failed: could not initialize the database schema: {exc}",
+            exc_info=True,
+        )
+        # Re-raise so FastAPI aborts startup rather than serving without a DB
+        raise
+
+
+@app.on_event("shutdown")
+def shutdown_event():
+    """Close the shared Cassandra connection"""
+    CassandraClient.shutdown_shared()
 
 
 # ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ Unit tests for services
 """
 
 import pytest
+from unittest.mock import MagicMock
 from uuid import uuid4
 from datetime import datetime
 from app.services.permission_service import PermissionService
@@ -13,7 +14,10 @@ class TestPermissionService:
 
     def setup_method(self):
         """Setup test fixtures"""
-        self.service = PermissionService()
+        # No explicit grants exist, so the permission lookup finds no row
+        db = MagicMock()
+        db.execute.return_value.one.return_value = None
+        self.service = PermissionService(db=db)
         self.dataset_id = uuid4()
         self.user_email = "test@example.com"
         self.admin_email = "admin@example.com"

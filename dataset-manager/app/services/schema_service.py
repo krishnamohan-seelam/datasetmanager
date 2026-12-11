@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID
 
-from ..cassandra_client import CassandraClient
+from ..cassandra_client import CassandraClient, get_cassandra_client
 from ..core.config import settings
 from ..core.exceptions import DatabaseException, DatasetNotFoundException
 
@@ -25,8 +25,8 @@ class SchemaService:
     # how many times we re-read-and-retry before giving up (Mandatory #13).
     _MAX_VERSION_CLAIM_ATTEMPTS = 5
 
-    def __init__(self):
-        self.db = CassandraClient([settings.CASSANDRA_HOST], settings.CASSANDRA_PORT)
+    def __init__(self, db: Optional[CassandraClient] = None):
+        self.db = db if db is not None else get_cassandra_client()
         self.keyspace = settings.CASSANDRA_KEYSPACE
         self._pagination_cache = None
 

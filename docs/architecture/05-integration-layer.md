@@ -56,7 +56,10 @@ a single cache layer exists.
 
 ## Cassandra client
 
-`app/cassandra_client.py` (top-level, not under `integrations/`) is the shared session wrapper imported
-by `app/api/dependencies.py` and presumably by the services. It is the one piece of integration code not
+`app/cassandra_client.py` (top-level, not under `integrations/`) is the shared session wrapper. One
+connection per process: services take it as an optional `db` constructor argument and default to
+`get_cassandra_client()`. The first connection retries with jittered backoff (`app/utils/retry.py`) for
+up to `CASSANDRA_CONNECT_MAX_WAIT_SECONDS` (default 30), then raises `CassandraUnavailableError`, which
+stops the process from starting. It is the one piece of integration code not
 organized under `app/integrations/` — worth moving there for consistency if touching this area, but not
 done as part of this blueprint since it's a structural change, not a documentation one.

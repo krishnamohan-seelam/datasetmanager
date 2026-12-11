@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     CASSANDRA_HOST: str = os.getenv("CASSANDRA_HOST", "localhost")
     CASSANDRA_PORT: int = int(os.getenv("CASSANDRA_PORT", 9042))
     CASSANDRA_KEYSPACE: str = os.getenv("CASSANDRA_KEYSPACE", "dataset_manager")
+    # How long to keep retrying the initial connection before giving up
+    CASSANDRA_CONNECT_MAX_WAIT_SECONDS: float = float(
+        os.getenv("CASSANDRA_CONNECT_MAX_WAIT_SECONDS", 30)
+    )
 
     # Redis
     REDIS_HOST: str = os.getenv("REDIS_HOST", "localhost")
