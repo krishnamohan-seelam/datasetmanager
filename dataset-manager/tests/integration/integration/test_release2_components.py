@@ -119,10 +119,10 @@ class TestKafkaProducer:
 
     @pytest.fixture
     def kafka_producer(self):
-        from app.integrations.kafka_producer import KafkaEventProducer
+        from app.integrations.kafka_producer import _KafkaEventProducer
 
         with patch("app.integrations.kafka_producer.KafkaProducer"):
-            producer = KafkaEventProducer(bootstrap_servers="localhost:9092")
+            producer = _KafkaEventProducer(bootstrap_servers="localhost:9092")
             producer.producer = MagicMock()
             producer.producer.send.return_value.get.return_value = None
             return producer

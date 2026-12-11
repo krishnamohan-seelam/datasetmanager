@@ -7,17 +7,24 @@ import json
 import logging
 from typing import Any, Dict, Optional
 from kafka import KafkaProducer
-from kafka.errors import KafkaError
+from kafka.errors import KafkaConnectionError, KafkaError, NoBrokersAvailable
 from datetime import datetime
 import os
+import threading
+
+from app.utils.retry import with_retry
 
 logger = logging.getLogger(__name__)
 
 
-class KafkaEventProducer:
-    """Singleton Kafka producer for publishing events"""
+class _KafkaEventProducer:
+    """Kafka producer for publishing events.
 
-    _instance: Optional["KafkaEventProducer"] = None
+    Private: get the shared instance from get_kafka_producer().
+    """
+
+    _instance: Optional["_KafkaEventProducer"] = None
+    _lock = threading.Lock()
 
     def __init__(
         self, bootstrap_servers: str = None, topic_prefix: str = "dataset-manager"
@@ -32,12 +39,17 @@ class KafkaEventProducer:
     def _connect(self):
         """Establish Kafka connection"""
         try:
-            self.producer = KafkaProducer(
-                bootstrap_servers=self.bootstrap_servers.split(","),
-                value_serializer=lambda v: json.dumps(v).encode("utf-8"),
-                acks="all",
-                retries=3,
-                max_in_flight_requests_per_connection=1,
+            self.producer = with_retry(
+                lambda: KafkaProducer(
+                    bootstrap_servers=self.bootstrap_servers.split(","),
+                    value_serializer=lambda v: json.dumps(v).encode("utf-8"),
+                    acks="all",
+                    retries=3,
+                    max_in_flight_requests_per_connection=1,
+                ),
+                max_total_wait=15,
+                retry_on=(NoBrokersAvailable, KafkaConnectionError),
+                description=f"Connecting to Kafka at {self.bootstrap_servers}",
             )
             logger.info(f"Connected to Kafka: {self.bootstrap_servers}")
         except Exception as e:
@@ -45,11 +57,12 @@ class KafkaEventProducer:
             raise
 
     @classmethod
-    def get_instance(cls) -> "KafkaEventProducer":
-        """Get singleton instance"""
-        if cls._instance is None:
-            cls._instance = cls()
-        return cls._instance
+    def get_instance(cls) -> "_KafkaEventProducer":
+        """Get singleton instance, connecting on first use"""
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = cls()
+            return cls._instance
 
     def publish_dataset_uploaded(
         self,
@@ -155,7 +168,16 @@ class KafkaEventProducer:
             return False
 
     def close(self):
-        """Close Kafka connection"""
-        if self.producer:
-            self.producer.close()
-            logger.info("Kafka producer closed")
+        """Close Kafka connection. The next get_instance() reconnects."""
+        cls = type(self)
+        with cls._lock:
+            if self.producer:
+                self.producer.close()
+                logger.info("Kafka producer closed")
+            if cls._instance is self:
+                cls._instance = None
+
+
+def get_kafka_producer() -> _KafkaEventProducer:
+    """Return the shared producer."""
+    return _KafkaEventProducer.get_instance()

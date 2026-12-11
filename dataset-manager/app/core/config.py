@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     MINIO_BUCKET_NAME: str = os.getenv("MINIO_BUCKET_NAME", "dataset-manager-storage")
     MINIO_SECURE: bool = os.getenv("MINIO_SECURE", "False").lower() == "true"
 
+    # Base URL clients use to reach this API; local storage builds its
+    # presigned download URLs from it
+    PUBLIC_API_BASE_URL: str = os.getenv("PUBLIC_API_BASE_URL", "http://localhost:8000")
+
     # Security
     SECRET_KEY: str = os.getenv("SECRET_KEY", "")
     JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "")

@@ -5,21 +5,40 @@ Consumes events from Kafka topics and triggers ETL jobs
 
 import json
 import logging
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional
 from kafka import KafkaConsumer
-from kafka.errors import KafkaError
+from kafka.errors import KafkaConnectionError, KafkaError, NoBrokersAvailable
+from kafka.structs import OffsetAndMetadata
 import os
 import threading
+
+from app.utils.retry import with_retry
 
 logger = logging.getLogger(__name__)
 
 
 class KafkaEventConsumer:
-    """Kafka consumer for event processing"""
+    """Consumes one or more topics, routing each message to its topic's handler.
+
+    Register handlers with the subscribe_to_* methods, then call run():
+
+        consumer = KafkaEventConsumer()
+        consumer.subscribe_to_uploads(on_upload)
+        consumer.subscribe_to_etl_triggers(on_trigger)
+        consumer.run()  # blocks until stop() is called from another thread
+
+    Delivery is at-least-once: an offset is committed only after its handler
+    returns. If a handler raises, the same message is delivered again, so
+    handlers must tolerate repeats. A message that always fails holds back the
+    rest of its partition.
+    """
+
+    # Pause before redelivering a message whose handler failed
+    _FAILURE_DELAY_SECONDS = 1.0
 
     def __init__(
         self,
-        bootstrap_servers: str = None,
+        bootstrap_servers: Optional[str] = None,
         group_id: str = "dataset-manager-etl",
         topic_prefix: str = "dataset-manager",
     ):
@@ -29,19 +48,24 @@ class KafkaEventConsumer:
         self.group_id = group_id
         self.topic_prefix = topic_prefix
         self.consumer = None
-        self.running = False
+        self._handlers: Dict[str, Callable] = {}
+        self._stop_requested = threading.Event()
         self._connect()
 
     def _connect(self):
         """Establish Kafka connection"""
         try:
-            self.consumer = KafkaConsumer(
-                bootstrap_servers=self.bootstrap_servers.split(","),
-                group_id=self.group_id,
-                value_deserializer=lambda m: json.loads(m.decode("utf-8")),
-                auto_offset_reset="earliest",
-                enable_auto_commit=True,
-                max_poll_records=100,
+            self.consumer = with_retry(
+                lambda: KafkaConsumer(
+                    bootstrap_servers=self.bootstrap_servers.split(","),
+                    group_id=self.group_id,
+                    auto_offset_reset="earliest",
+                    enable_auto_commit=False,
+                    max_poll_records=100,
+                ),
+                max_total_wait=15,
+                retry_on=(NoBrokersAvailable, KafkaConnectionError),
+                description=f"Connecting to Kafka at {self.bootstrap_servers}",
             )
             logger.info(f"Connected to Kafka: {self.bootstrap_servers}")
         except Exception as e:
@@ -49,49 +73,81 @@ class KafkaEventConsumer:
             raise
 
     def subscribe_to_uploads(self, callback: Callable):
-        """Subscribe to dataset upload events"""
-        topic = f"{self.topic_prefix}.dataset.uploads"
-        self.consumer.subscribe([topic])
-        logger.info(f"Subscribed to topic: {topic}")
-        self._consume(callback)
+        """Register the handler for dataset upload events"""
+        self._register("dataset.uploads", callback)
 
     def subscribe_to_etl_triggers(self, callback: Callable):
-        """Subscribe to ETL trigger events"""
-        topic = f"{self.topic_prefix}.etl.triggers"
-        self.consumer.subscribe([topic])
-        logger.info(f"Subscribed to topic: {topic}")
-        self._consume(callback)
+        """Register the handler for ETL trigger events"""
+        self._register("etl.triggers", callback)
 
     def subscribe_to_audit_events(self, callback: Callable):
-        """Subscribe to audit events"""
-        topic = f"{self.topic_prefix}.audit"
-        self.consumer.subscribe([topic])
-        logger.info(f"Subscribed to topic: {topic}")
-        self._consume(callback)
+        """Register the handler for audit events"""
+        self._register("audit", callback)
 
-    def _consume(self, callback: Callable):
-        """Start consuming messages"""
-        self.running = True
+    def _register(self, topic_suffix: str, callback: Callable):
+        self._handlers[f"{self.topic_prefix}.{topic_suffix}"] = callback
+
+    def run(self):
+        """Consume every registered topic until stop() is called"""
+        if not self._handlers:
+            raise ValueError("Register at least one handler before calling run()")
+
+        topics = sorted(self._handlers)
         try:
-            logger.info("Consumer started")
-            for message in self.consumer:
-                if not self.running:
-                    break
+            self.consumer.subscribe(topics)
+            logger.info(f"Consumer started on topics: {', '.join(topics)}")
 
-                try:
-                    logger.debug(f"Received message: {message.value}")
-                    callback(message.value)
-                except Exception as e:
-                    logger.error(f"Error processing message: {str(e)}")
+            while not self._stop_requested.is_set():
+                batches = self.consumer.poll(timeout_ms=1000)
+                for partition, messages in batches.items():
+                    self._process_partition(partition, messages)
         except KafkaError as e:
             logger.error(f"Kafka consumer error: {str(e)}")
+            raise
         finally:
-            self.consumer.close()
+            # Offsets are only ever committed after a handler succeeds
+            self.consumer.close(autocommit=False)
             logger.info("Consumer stopped")
 
+    def _process_partition(self, partition, messages):
+        """Handle messages in order, stopping at the first failure"""
+        for message in messages:
+            if self._stop_requested.is_set():
+                return
+
+            where = f"{message.topic}[{message.partition}] offset {message.offset}"
+            try:
+                event = json.loads(message.value.decode("utf-8"))
+            except (AttributeError, ValueError) as e:
+                # Redelivery can't fix a malformed message, so skip it
+                logger.error(f"Skipping undecodable message at {where}: {e}")
+                self._commit(partition, message.offset)
+                continue
+
+            try:
+                self._handlers[message.topic](event)
+            except Exception as e:
+                logger.error(
+                    f"Handler failed at {where}, will redeliver: {e}", exc_info=True
+                )
+                # Rewind, otherwise the next poll moves past this message
+                self.consumer.seek(partition, message.offset)
+                self._stop_requested.wait(self._FAILURE_DELAY_SECONDS)
+                return
+
+            self._commit(partition, message.offset)
+
+    def _commit(self, partition, offset: int):
+        try:
+            # The committed offset is the next one to read
+            self.consumer.commit({partition: OffsetAndMetadata(offset + 1, "", -1)})
+        except KafkaError as e:
+            # e.g. the group rebalanced; the message will be delivered again
+            logger.warning(f"Could not commit offset {offset} for {partition}: {e}")
+
     def stop(self):
-        """Stop consuming"""
-        self.running = False
+        """Ask run() to return. Safe to call from another thread."""
+        self._stop_requested.set()
 
 
 def create_upload_event_handler(airflow_client: Optional[object] = None) -> Callable:
@@ -136,17 +192,3 @@ def create_etl_trigger_handler(workflow_executor: Optional[object] = None) -> Ca
             )
 
     return handle_etl_trigger
-
-
-def create_audit_event_handler() -> Callable:
-    """Create handler for audit events"""
-
-    def handle_audit_event(event: dict):
-        user_email = event.get("user_email")
-        action = event.get("action")
-        resource_type = event.get("resource_type")
-
-        logger.info(f"Audit: {user_email} performed {action} on {resource_type}")
-        # Store in audit database/log
-
-    return handle_audit_event

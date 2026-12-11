@@ -9,11 +9,12 @@ from typing import Optional, BinaryIO, Union
 from enum import Enum
 
 from app.core.config import settings
+from app.integrations.storage_base import StorageBackend
 
 logger = logging.getLogger(__name__)
 
 
-class StorageBackend(str, Enum):
+class StorageBackendType(str, Enum):
     """Storage backend types"""
 
     AWS = "aws"
@@ -21,27 +22,27 @@ class StorageBackend(str, Enum):
     LOCAL = "local"
 
 
-def get_storage_service():
+def get_storage_service() -> StorageBackend:
     """
     Factory function to get appropriate storage service
     based on STORAGE_BACKEND environment variable
 
     Returns:
-        StorageService instance (S3 or Local)
+        A StorageBackend (S3 or Local)
     """
     backend = settings.STORAGE_BACKEND.lower()
 
-    if backend == StorageBackend.LOCAL:
+    if backend == StorageBackendType.LOCAL:
         logger.info("Using Local Filesystem storage backend")
         from .local_storage import LocalStorageService
 
         return LocalStorageService()
 
-    elif backend in (StorageBackend.MINIO, StorageBackend.AWS):
+    elif backend in (StorageBackendType.MINIO, StorageBackendType.AWS):
         logger.info(f"Using {backend.upper()} S3-compatible storage backend")
         from .s3_storage import S3StorageService
 
-        if backend == StorageBackend.MINIO:
+        if backend == StorageBackendType.MINIO:
             # MinIO configuration — no hardcoded fallback; Settings already
             # fails startup outside development if these are unset.
             return S3StorageService(

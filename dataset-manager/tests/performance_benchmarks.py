@@ -300,8 +300,8 @@ class TestKafkaPerformance:
     def test_kafka_produce_performance(self, benchmark):
         """Benchmark Kafka message production"""
         try:
-            from app.integrations.kafka_producer import KafkaEventProducer
-            producer = KafkaEventProducer()
+            from app.integrations.kafka_producer import get_kafka_producer
+            producer = get_kafka_producer()
             
             def run_test():
                 return producer.publish_performance_metric(
@@ -311,7 +311,7 @@ class TestKafkaPerformance:
             result = benchmark(run_test)
             assert result is True
         except (ImportError, Exception):
-            pytest.skip("KafkaEventProducer not available or connection failed")
+            pytest.skip("Kafka producer not available or connection failed")
 
 
 # ── Phase 8: Bulk Insert & Pagination Cache Benchmarks ──────

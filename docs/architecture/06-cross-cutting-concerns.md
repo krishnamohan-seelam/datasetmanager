@@ -40,12 +40,12 @@ non-admin masked), consistent with the pagination cache keying by role (`03-serv
 does **not** write to the `audit_log` Cassandra table and does **not** publish to Kafka — a
 repo-wide search (`grep -rl "audit_log" app/ scripts/`) shows `audit_log` is referenced only in
 `scripts/init_cassandra.py`'s `CREATE TABLE` statement; nothing in `app/` ever inserts into it or reads
-from it. The table is created and otherwise dead. Likewise no code path calls `KafkaEventProducer` from
+from it. The table is created and otherwise dead. Likewise no code path calls the Kafka producer from
 the audit middleware. Any claim of a persisted, queryable audit trail (e.g. for compliance) is **not
 currently true** — today "audit logging" means lines in stdout/the app logger, which are not retained
 anywhere beyond normal log retention. Building a real audit trail would mean either writing
 `AuditLogger` methods to the `audit_log` table directly, or wiring them to publish via
-`KafkaEventProducer` as originally intended.
+`get_kafka_producer()` as originally intended.
 
 ## Rate limiting — present but inert
 

@@ -5,10 +5,14 @@ Manages file uploads/downloads to AWS S3 or MinIO (S3-compatible)
 
 import logging
 import os
-from typing import Optional, BinaryIO
+from typing import Iterator, Optional, BinaryIO, Union
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
+from botocore.exceptions import ConnectionError as BotoConnectionError
 from datetime import datetime, timedelta
+
+from app.utils.retry import with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -18,11 +22,11 @@ class S3StorageService:
 
     def __init__(
         self,
-        aws_access_key_id: str = None,
-        aws_secret_access_key: str = None,
-        region_name: str = None,
-        bucket_name: str = None,
-        endpoint_url: str = None,
+        aws_access_key_id: Optional[str] = None,
+        aws_secret_access_key: Optional[str] = None,
+        region_name: Optional[str] = None,
+        bucket_name: Optional[str] = None,
+        endpoint_url: Optional[str] = None,
         use_ssl: bool = True,
     ):
         self.aws_access_key_id = aws_access_key_id or os.getenv("AWS_ACCESS_KEY_ID")
@@ -46,6 +50,8 @@ class S3StorageService:
                 "aws_access_key_id": self.aws_access_key_id,
                 "aws_secret_access_key": self.aws_secret_access_key,
                 "region_name": self.region_name,
+                # Default is 60s, which stalls startup if the endpoint is down
+                "config": Config(connect_timeout=5),
             }
 
             # Add endpoint URL for MinIO
@@ -54,22 +60,58 @@ class S3StorageService:
                 logger.info(f"Connecting to MinIO at: {self.endpoint_url}")
 
             self.s3_client = boto3.client("s3", **client_kwargs)
-            logger.info(f"Connected to S3 bucket: {self.bucket_name}")
-            
-            # Ensure bucket exists
-            try:
-                self.s3_client.create_bucket(Bucket=self.bucket_name)
-                logger.info(f"Created bucket: {self.bucket_name}")
-            except ClientError as e:
-                # If BucketAlreadyExists or BucketAlreadyOwnedByYou, it's fine
-                code = e.response.get("Error", {}).get("Code")
-                if code in ("BucketAlreadyExists", "BucketAlreadyOwnedByYou"):
-                    pass
-                else:
-                    logger.warning(f"Could not ensure bucket {self.bucket_name}: {e}")
+            logger.info(f"Created S3 client for bucket: {self.bucket_name}")
         except Exception as e:
             logger.error(f"Failed to connect to S3/MinIO: {str(e)}")
             raise
+
+    def ensure_bucket(self) -> None:
+        """Create the bucket if it doesn't exist. Safe to call repeatedly.
+
+        Retries while the endpoint is unreachable; any other failure (such as
+        access denied) raises at once.
+        """
+        with_retry(
+            self._create_bucket_if_missing,
+            attempts=3,
+            max_total_wait=15,
+            retry_on=(BotoConnectionError,),
+            description=f"Reaching storage for bucket {self.bucket_name}",
+        )
+
+    def _create_bucket_if_missing(self) -> None:
+        try:
+            self.s3_client.head_bucket(Bucket=self.bucket_name)
+            return
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") not in ("404", "NoSuchBucket"):
+                raise
+
+        create_kwargs = {"Bucket": self.bucket_name}
+        # AWS requires the region to be spelled out anywhere but us-east-1
+        if not self.endpoint_url and self.region_name != "us-east-1":
+            create_kwargs["CreateBucketConfiguration"] = {
+                "LocationConstraint": self.region_name
+            }
+
+        try:
+            self.s3_client.create_bucket(**create_kwargs)
+            logger.info(f"Created bucket: {self.bucket_name}")
+        except ClientError as e:
+            # Another process created it between the check and the create
+            if e.response.get("Error", {}).get("Code") != "BucketAlreadyOwnedByYou":
+                raise
+
+    def _list_all_objects(self, prefix: str = "") -> Iterator[dict]:
+        """Yield every object under `prefix`, following list_objects_v2's
+        1000-key pages."""
+        kwargs = {"Bucket": self.bucket_name, "Prefix": prefix}
+        while True:
+            response = self.s3_client.list_objects_v2(**kwargs)
+            yield from response.get("Contents", [])
+            if not response.get("IsTruncated"):
+                return
+            kwargs["ContinuationToken"] = response["NextContinuationToken"]
 
     def upload_file(
         self,
@@ -77,7 +119,7 @@ class S3StorageService:
         dataset_id: str,
         filename: str,
         file_size: int,
-        metadata: dict = None,
+        metadata: Optional[dict] = None,
     ) -> str:
         """
         Upload file to S3
@@ -124,12 +166,14 @@ class S3StorageService:
             logger.error(f"S3 upload failed: {str(e)}")
             raise
 
-    def download_file(self, s3_key: str, local_path: str = None) -> BinaryIO:
+    def download_file(
+        self, file_key: str, local_path: Optional[str] = None
+    ) -> Union[str, BinaryIO]:
         """
         Download file from S3
 
         Args:
-            s3_key: S3 object key
+            file_key: S3 object key
             local_path: Optional local path to save
 
         Returns:
@@ -137,23 +181,23 @@ class S3StorageService:
         """
         try:
             if local_path:
-                self.s3_client.download_file(self.bucket_name, s3_key, local_path)
+                self.s3_client.download_file(self.bucket_name, file_key, local_path)
                 logger.info(f"Downloaded file from S3 to {local_path}")
                 return local_path
             else:
-                obj = self.s3_client.get_object(Bucket=self.bucket_name, Key=s3_key)
-                logger.info(f"Downloaded file from S3: {s3_key}")
+                obj = self.s3_client.get_object(Bucket=self.bucket_name, Key=file_key)
+                logger.info(f"Downloaded file from S3: {file_key}")
                 return obj["Body"]
 
         except ClientError as e:
             logger.error(f"S3 download failed: {str(e)}")
             raise
 
-    def delete_file(self, s3_key: str) -> bool:
+    def delete_file(self, file_key: str) -> bool:
         """Delete file from S3"""
         try:
-            self.s3_client.delete_object(Bucket=self.bucket_name, Key=s3_key)
-            logger.info(f"Deleted file from S3: {s3_key}")
+            self.s3_client.delete_object(Bucket=self.bucket_name, Key=file_key)
+            logger.info(f"Deleted file from S3: {file_key}")
             return True
         except ClientError as e:
             logger.error(f"S3 deletion failed: {str(e)}")
@@ -162,18 +206,10 @@ class S3StorageService:
     def delete_dataset_files(self, dataset_id: str) -> int:
         """Delete all files for a dataset"""
         try:
-            prefix = f"{dataset_id}/"
-            response = self.s3_client.list_objects_v2(
-                Bucket=self.bucket_name, Prefix=prefix
-            )
-
             deleted_count = 0
-            if "Contents" in response:
-                for obj in response["Contents"]:
-                    self.s3_client.delete_object(
-                        Bucket=self.bucket_name, Key=obj["Key"]
-                    )
-                    deleted_count += 1
+            for obj in self._list_all_objects(f"{dataset_id}/"):
+                self.s3_client.delete_object(Bucket=self.bucket_name, Key=obj["Key"])
+                deleted_count += 1
 
             logger.info(f"Deleted {deleted_count} files for dataset {dataset_id}")
             return deleted_count
@@ -182,21 +218,21 @@ class S3StorageService:
             logger.error(f"S3 batch deletion failed: {str(e)}")
             return 0
 
-    def get_file_size(self, s3_key: str) -> int:
+    def get_file_size(self, file_key: str) -> int:
         """Get file size from S3"""
         try:
-            response = self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
+            response = self.s3_client.head_object(Bucket=self.bucket_name, Key=file_key)
             return response["ContentLength"]
         except ClientError as e:
             logger.error(f"Failed to get file size: {str(e)}")
             return 0
 
-    def generate_presigned_url(self, s3_key: str, expiration_hours: int = 24) -> str:
+    def generate_presigned_url(self, file_key: str, expiration_hours: int = 24) -> str:
         """
         Generate presigned URL for file access
 
         Args:
-            s3_key: S3 object key
+            file_key: S3 object key
             expiration_hours: URL expiration time in hours
 
         Returns:
@@ -205,10 +241,10 @@ class S3StorageService:
         try:
             url = self.s3_client.generate_presigned_url(
                 "get_object",
-                Params={"Bucket": self.bucket_name, "Key": s3_key},
+                Params={"Bucket": self.bucket_name, "Key": file_key},
                 ExpiresIn=expiration_hours * 3600,
             )
-            logger.info(f"Generated presigned URL for {s3_key}")
+            logger.info(f"Generated presigned URL for {file_key}")
             return url
         except ClientError as e:
             logger.error(f"Failed to generate presigned URL: {str(e)}")
@@ -226,20 +262,21 @@ class S3StorageService:
         """
         try:
             cutoff_date = datetime.utcnow() - timedelta(days=retention_days)
-            response = self.s3_client.list_objects_v2(Bucket=self.bucket_name)
 
             archived_count = 0
-            if "Contents" in response:
-                for obj in response["Contents"]:
-                    if obj["LastModified"].replace(tzinfo=None) < cutoff_date:
-                        # Move to archive storage class (Glacier)
-                        self.s3_client.copy_object(
-                            Bucket=self.bucket_name,
-                            CopySource={"Bucket": self.bucket_name, "Key": obj["Key"]},
-                            Key=obj["Key"],
-                            StorageClass="GLACIER",
-                        )
-                        archived_count += 1
+            for obj in self._list_all_objects():
+                # Already-archived objects can't be copied again
+                if obj.get("StorageClass") == "GLACIER":
+                    continue
+                if obj["LastModified"].replace(tzinfo=None) < cutoff_date:
+                    # Move to archive storage class (Glacier)
+                    self.s3_client.copy_object(
+                        Bucket=self.bucket_name,
+                        CopySource={"Bucket": self.bucket_name, "Key": obj["Key"]},
+                        Key=obj["Key"],
+                        StorageClass="GLACIER",
+                    )
+                    archived_count += 1
 
             logger.info(f"Archived {archived_count} files")
             return archived_count

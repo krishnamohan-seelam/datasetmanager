@@ -23,7 +23,7 @@ validate_dataset >> transform_dataset >> load_to_cassandra >> publish_completion
   `DatasetService`/`BatchService`, so both the DAG and the API are producers against the same schema;
   anything changed in the per-dataset table shape in `DatasetService` must stay compatible with what
   this task expects to write.
-- `publish_completion` — presumably publishes a completion event back via Kafka (`KafkaEventProducer`),
+- `publish_completion` — presumably publishes a completion event back via Kafka (`get_kafka_producer()`),
   closing the loop that started with the upload/ETL-trigger event.
 
 ## Relationship to the rest of the system

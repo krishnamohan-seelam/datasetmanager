@@ -13,6 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.utils.log_formatter import app_logger
 from app.api import all_routers
 from app.cassandra_client import CassandraClient
+from app.integrations.storage_factory import get_storage_service
 from app.middleware.rate_limit_audit import (
     RateLimiter,
     rate_limit_middleware,
@@ -32,7 +33,7 @@ app = FastAPI(title="Dataset Manager API", version="1.0.0")
 # ---------------------------------------------------------------------------
 @app.on_event("startup")
 def startup_event():
-    """Initialize database schema on startup"""
+    """Initialize database schema and storage on startup"""
     try:
         initialize_schema()
     except Exception as exc:
@@ -42,6 +43,12 @@ def startup_event():
         )
         # Re-raise so FastAPI aborts startup rather than serving without a DB
         raise
+
+    # Not fatal: no API route depends on object storage yet
+    try:
+        get_storage_service().ensure_bucket()
+    except Exception as exc:
+        logger.error(f"Storage is unavailable, continuing without it: {exc}")
 
 
 @app.on_event("shutdown")
