@@ -3,14 +3,16 @@ FastAPI application entry point for Dataset Manager.
 App configuration, middleware, exception handlers, and router registration.
 """
 
-import logging
-
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.utils.log_formatter import app_logger
+from app.utils.log_formatter import app_logger, configure_logging
+
+# Before the imports below: some of them connect to services and log as they load
+configure_logging()
+
 from app.api import all_routers
 from app.core.config import settings
 from app.cassandra_client import CassandraClient
@@ -24,7 +26,6 @@ from app.middleware.rate_limit_audit import (
 )
 from scripts.init_cassandra import initialize_schema
 
-# Configure logging
 logger = app_logger
 
 # Create FastAPI app

@@ -66,6 +66,16 @@ processes. If Redis is unreachable, each process falls back to counting in memor
 The client IP is the connection's peer address. Behind a reverse proxy, configure uvicorn's
 `--forwarded-allow-ips`, or all users share one limit.
 
+## Logging
+
+`app/main.py` calls `configure_logging()` (`app/utils/log_formatter.py`) once, which sends root logger
+output to stderr as one JSON object per line, including `extra=` fields and exception tracebacks. Importing
+the module configures nothing. Uvicorn's startup and access lines keep uvicorn's own format.
+
+The formatter masks values of `password`, `password_hash`, `hashed_password`, `authorization`, `token` and
+`access_token`, both as structured fields and as `key=value` / `key: value` text. It is a safety net, not a
+licence to log secrets: a secret logged without one of those names is not detected.
+
 ## Monitoring
 
 `app/monitoring/metrics.py` (`DatasetManagerMetrics`) defines a wide set of `prometheus-client`
